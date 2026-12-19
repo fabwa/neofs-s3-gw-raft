@@ -20,6 +20,7 @@ import (
 	"github.com/nspcc-dev/neofs-s3-gw/api"
 	"github.com/nspcc-dev/neofs-s3-gw/api/data"
 	"github.com/nspcc-dev/neofs-s3-gw/api/layer/encryption"
+	"github.com/nspcc-dev/neofs-s3-gw/api/resolver"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3headers"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
@@ -438,6 +439,10 @@ func (n *layer) GetBucketInfo(ctx context.Context, name string) (*data.BucketInf
 
 	containerID, err := n.ResolveBucket(ctx, name, namespace)
 	if err != nil {
+		if errors.Is(err, resolver.ErrCatalogUnavailable) {
+			n.log.Debug("container catalog lookup failed", zap.String("bucket", name), zap.Error(err))
+			return nil, s3errors.GetAPIError(s3errors.ErrInternalError)
+		}
 		n.log.Debug("bucket not found", zap.Error(err))
 		return nil, s3errors.GetAPIError(s3errors.ErrNoSuchBucket)
 	}

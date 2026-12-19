@@ -13,16 +13,17 @@ import (
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 )
 
-// Container is a wrapper for the [NNSResolver]. It allows to update resolvers in runtime, without service restarting.
-//
-// The Container should be used like regular [NNSResolver].
-type Container struct {
-	mu       sync.RWMutex
-	resolver *NNSResolver
+type cidResolver interface {
+	ResolveCID(ctx context.Context, name, namespace string) (cid.ID, error)
 }
 
-// ResolveCID looks up the container id by its name via NNS contract.
-// The method calls inline resolver.
+// Container permits replacing the bucket resolver on configuration reload.
+type Container struct {
+	mu       sync.RWMutex
+	resolver cidResolver
+}
+
+// ResolveCID returns the container ID for a bucket in the requested namespace.
 func (r *Container) ResolveCID(ctx context.Context, name, namespace string) (cid.ID, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
