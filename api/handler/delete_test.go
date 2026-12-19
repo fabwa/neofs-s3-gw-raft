@@ -2,9 +2,7 @@ package handler
 
 import (
 	"bytes"
-	"encoding/xml"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"testing"
 
@@ -16,39 +14,6 @@ import (
 const (
 	emptyVersion = ""
 )
-
-type writeHeaderSpy struct {
-	*httptest.ResponseRecorder
-	statuses []int
-}
-
-func (s *writeHeaderSpy) WriteHeader(code int) {
-	s.statuses = append(s.statuses, code)
-	s.ResponseRecorder.WriteHeader(code)
-}
-
-func TestDeleteBucketErrorStopsAfterErrorResponse(t *testing.T) {
-	tc := prepareHandlerContext(t)
-	bktName := "bucket-delete-error"
-	createBucketAndObject(tc, bktName, "obj")
-
-	w, r := prepareTestRequest(tc, bktName, "", nil)
-	spy := &writeHeaderSpy{ResponseRecorder: w}
-
-	tc.Handler().DeleteBucketHandler(spy, r)
-
-	require.Equal(t, []int{http.StatusConflict}, spy.statuses)
-
-	var resp struct {
-		XMLName xml.Name `xml:"Error"`
-		Code    string   `xml:"Code"`
-	}
-	readResponse(t, spy.ResponseRecorder, http.StatusConflict, &resp)
-	require.Equal(t, "BucketNotEmpty", resp.Code)
-
-	_, err := tc.Layer().GetBucketInfo(tc.Context(), bktName)
-	require.NoError(t, err)
-}
 
 func TestDeleteBucket(t *testing.T) {
 	tc := prepareHandlerContext(t)

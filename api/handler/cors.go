@@ -72,7 +72,6 @@ func (h *handler) DeleteBucketCorsHandler(w http.ResponseWriter, r *http.Request
 
 	if err = h.obj.DeleteBucketCORS(r.Context(), bktInfo); err != nil {
 		h.logAndSendError(w, "could not delete cors", reqInfo, err)
-		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)

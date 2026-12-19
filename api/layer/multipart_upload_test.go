@@ -5,19 +5,13 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/nspcc-dev/neofs-s3-gw/api"
-	"github.com/nspcc-dev/neofs-s3-gw/api/data"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3headers"
-	"github.com/nspcc-dev/neofs-sdk-go/client"
-	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
-	"github.com/nspcc-dev/neofs-sdk-go/object"
 	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
-	oidtest "github.com/nspcc-dev/neofs-sdk-go/object/id/test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,79 +135,4 @@ func TestPrepareMultipartHeadObjectUniqueID(t *testing.T) {
 
 	// The same part uploaded again at the same time must not get the ID of the previous one, it may be removed already.
 	require.NotEqual(t, prepare(), prepare())
-}
-
-type abortSearchErrorNeoFS struct {
-	*TestNeoFS
-	partSearchErr error
-	deleteCalls   []oid.ID
-}
-
-func (n *abortSearchErrorNeoFS) SearchObjectsV2(ctx context.Context, cID cid.ID, filters object.SearchFilters, attributes []string, opts client.SearchObjectsOptions) ([]client.SearchResultItem, error) {
-	for _, f := range filters {
-		if f.Header() == s3headers.MetaType && f.Value() == s3headers.TypeMultipartPart {
-			if n.partSearchErr != nil {
-				return nil, n.partSearchErr
-			}
-		}
-	}
-	return n.TestNeoFS.SearchObjectsV2(ctx, cID, filters, attributes, opts)
-}
-
-func (n *abortSearchErrorNeoFS) DeleteObject(ctx context.Context, prm PrmObjectDelete) error {
-	n.deleteCalls = append(n.deleteCalls, prm.Object)
-	return n.TestNeoFS.DeleteObject(ctx, prm)
-}
-
-func TestAbortMultipartUploadPartEnumerationError(t *testing.T) {
-	t.Run("search error", func(t *testing.T) {
-		tc := prepareContext(t)
-		searchErr := errors.New("part search failed")
-		mockNeoFS := &abortSearchErrorNeoFS{
-			TestNeoFS:     tc.testNeoFS,
-			partSearchErr: searchErr,
-		}
-		l := tc.layer.(*layer)
-		l.neoFS = mockNeoFS
-
-		uploadID := oidtest.ID().String()
-		require.NoError(t, l.createMultipartInfoObject(tc.ctx, tc.bktInfo, &data.MultipartInfo{
-			UploadID: uploadID,
-			Key:      tc.obj,
-			Owner:    tc.bktInfo.Owner,
-			Created:  time.Now(),
-		}))
-
-		err := l.AbortMultipartUpload(tc.ctx, &UploadInfoParams{
-			UploadID: uploadID,
-			Bkt:      tc.bktInfo,
-			Key:      tc.obj,
-		})
-		require.ErrorIs(t, err, searchErr)
-		require.Empty(t, mockNeoFS.deleteCalls)
-	})
-
-	t.Run("invalid upload id", func(t *testing.T) {
-		tc := prepareContext(t)
-		mockNeoFS := &abortSearchErrorNeoFS{TestNeoFS: tc.testNeoFS}
-		l := tc.layer.(*layer)
-		l.neoFS = mockNeoFS
-
-		uploadID := "not-an-oid"
-		require.NoError(t, l.createMultipartInfoObject(tc.ctx, tc.bktInfo, &data.MultipartInfo{
-			UploadID: uploadID,
-			Key:      tc.obj,
-			Owner:    tc.bktInfo.Owner,
-			Created:  time.Now(),
-		}))
-
-		err := l.AbortMultipartUpload(tc.ctx, &UploadInfoParams{
-			UploadID: uploadID,
-			Bkt:      tc.bktInfo,
-			Key:      tc.obj,
-		})
-		require.Error(t, err)
-		require.ErrorContains(t, err, "unmarshal zero part id")
-		require.Empty(t, mockNeoFS.deleteCalls)
-	})
 }

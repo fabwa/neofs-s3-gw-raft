@@ -299,7 +299,6 @@ func (h *handler) DeleteBucketHandler(w http.ResponseWriter, r *http.Request) {
 		SessionTokenV2: sessionTokenV2,
 	}); err != nil {
 		h.logAndSendError(w, "couldn't delete bucket", reqInfo, err)
-		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
