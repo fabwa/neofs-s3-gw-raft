@@ -284,7 +284,8 @@ func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
 	} else {
 		var snapshots chan netmap.NetMap
 		if discoverPeers {
-			snapshots = make(chan netmap.NetMap, 1)
+			// Do not queue stale maps while discovery is dialing a pool.
+			snapshots = make(chan netmap.NetMap)
 			go app.watchNetmapFromPool(ctx, snapshots, netmapVersion, peers)
 		}
 		go epochPoller.Run(ctx, func() neofs.NetworkEpochSource { return neoFS.Pool() }, snapshots)

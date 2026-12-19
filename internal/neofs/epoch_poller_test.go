@@ -46,10 +46,8 @@ func TestEpochPollerRefresh(t *testing.T) {
 	// A busy discovery worker must not block epoch updates.
 	source.infoErr = errors.New("network info unavailable")
 	source.mapEpoch = 12
-	snapshots <- first
-	poller.refresh(t.Context(), source, snapshots)
+	poller.refresh(t.Context(), source, make(chan netmap.NetMap))
 	require.EqualValues(t, 12, poller.CurrentEpoch())
-	require.Equal(t, first, <-snapshots)
 
 	// Offer the same version again so a failed pool switch can retry.
 	poller.refresh(t.Context(), source, snapshots)
