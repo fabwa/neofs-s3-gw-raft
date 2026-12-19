@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -11,15 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	v4amz "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/nspcc-dev/neo-go/pkg/crypto/keys"
 	"github.com/nspcc-dev/neofs-s3-gw/api/auth"
-	"github.com/nspcc-dev/neofs-s3-gw/api/cache"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
+	"github.com/nspcc-dev/neofs-s3-gw/authmate"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/tokens"
-	internalaccessbox "github.com/nspcc-dev/neofs-s3-gw/internal/accessbox"
 	"github.com/nspcc-dev/neofs-s3-gw/internal/neofs/contracts"
 	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
 	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
@@ -36,17 +34,20 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
-type staticBoxNeoFS struct {
-	data []byte
-	head *object.Object
+type accessBoxStore struct {
+	data    []byte
+	removed bool
 }
 
-func (s staticBoxNeoFS) CreateObject(context.Context, tokens.PrmObjectCreate) (oid.ID, error) {
+func (s accessBoxStore) CreateObject(context.Context, tokens.PrmObjectCreate) (oid.ID, error) {
 	panic("unexpected call")
 }
 
-func (s staticBoxNeoFS) ReadObject(context.Context, oid.Address) ([]byte, *object.Object, error) {
-	return s.data, s.head, nil
+func (s accessBoxStore) ReadObject(context.Context, oid.Address) ([]byte, *object.Object, error) {
+	if s.removed {
+		return nil, nil, apistatus.ErrObjectAlreadyRemoved
+	}
+	return s.data, &object.Object{}, nil
 }
 
 func signTestRequest(t *testing.T, accessKeyID, secret string) *http.Request {
@@ -56,51 +57,42 @@ func signTestRequest(t *testing.T, accessKeyID, secret string) *http.Request {
 	sum := sha256.Sum256(nil)
 	payloadHash := hex.EncodeToString(sum[:])
 
-	credsProvider := credentials.NewStaticCredentialsProvider(accessKeyID, secret, "")
-	awsCreds, err := credsProvider.Retrieve(context.Background())
-	require.NoError(t, err)
+	awsCreds := aws.Credentials{AccessKeyID: accessKeyID, SecretAccessKey: secret}
 
 	signer := v4amz.NewSigner()
-	require.NoError(t, signer.SignHTTP(context.Background(), awsCreds, req, payloadHash, "s3", "us-east-1", time.Now().UTC()))
+	require.NoError(t, signer.SignHTTP(t.Context(), awsCreds, req, payloadHash, "s3", "us-east-1", time.Now().UTC()))
 	return req
 }
 
-func makeLegacyBox(t *testing.T, gateKey, ownerKey *keys.PrivateKey, useNNSOnly bool) ([]byte, *object.Object, string) {
+func makeLegacyBox(t *testing.T, gateKey, ownerKey *keys.PrivateKey, nnsOnly bool) (*accessBoxStore, string) {
 	t.Helper()
 
-	secret := make([]byte, 32)
-	_, err := rand.Read(secret)
+	owner := user.NewAutoIDSignerRFC6979(ownerKey.PrivateKey)
+	scope, err := session.NewContext(cidtest.ID(), []session.Verb{session.VerbObjectGet})
 	require.NoError(t, err)
-
-	enc, err := internalaccessbox.EncryptV2(gateKey.PublicKey(), secret)
+	secret := authmate.NewSecret()
+	now := time.Now()
+	unsigned, err := authmate.BuildUnsignedTokens(authmate.TokenParams{
+		Issuer:          owner.UserID(),
+		GatesPublicKeys: []*keys.PublicKey{gateKey.PublicKey()},
+		Contexts:        []session.Context{scope},
+		IssuedAt:        now,
+		ExpireAt:        now.Add(time.Hour),
+		Secret:          secret,
+	})
 	require.NoError(t, err)
-
-	var tok session.Token
-	tok.SetVersion(session.TokenCurrentVersion)
-	ownerSigner := user.NewAutoIDSignerRFC6979(ownerKey.PrivateKey)
-	tok.SetIssuer(ownerSigner.UserID())
-	if useNNSOnly {
-		require.NoError(t, tok.SetSubjects([]session.Target{session.NewTargetNamed("admins.neofs")}))
-	} else {
-		require.NoError(t, tok.SetSubjects([]session.Target{session.NewTargetUser(user.NewFromScriptHash(gateKey.GetScriptHash()))}))
+	require.Len(t, unsigned, 1)
+	token := &unsigned[0]
+	if nnsOnly {
+		require.NoError(t, token.SetSubjects([]session.Target{session.NewTargetNamed("admins.neofs")}))
 	}
-	ctx, err := session.NewContext(cidtest.ID(), []session.Verb{session.VerbObjectGet})
+	require.NoError(t, token.Sign(owner))
+	accessKey := hex.EncodeToString(secret)
+	box, err := accessbox.PackTokens([]*accessbox.GateData{{AccessKey: accessKey, SessionTokenV2: token}})
 	require.NoError(t, err)
-	require.NoError(t, tok.AddContext(ctx))
-	require.NoError(t, tok.SetAppData(enc))
-	require.NoError(t, tok.Sign(ownerSigner))
-
-	box, err := accessbox.PackTokens([]*accessbox.GateData{{
-		AccessKey:      hex.EncodeToString(secret),
-		SessionTokenV2: &tok,
-	}})
-	require.NoError(t, err)
-
 	raw, err := box.Marshal()
 	require.NoError(t, err)
-
-	var head object.Object
-	return raw, &head, hex.EncodeToString(secret)
+	return &accessBoxStore{data: raw}, accessKey
 }
 
 func TestGatewayBackend(t *testing.T) {
@@ -151,40 +143,33 @@ func TestChainlessAuth(t *testing.T) {
 	ownerKey, err := keys.NewPrivateKey()
 	require.NoError(t, err)
 
+	config := getAccessBoxCacheConfig(viper.New(), zap.NewNop())
 	t.Run("anonymous request", func(t *testing.T) {
-		ctr := auth.New(nil, gateKey, nil, "", cache.DefaultAccessBoxConfig(zap.NewNop()), contracts.NewNoOpNNSResolver(), nil)
+		center := auth.New(nil, gateKey, nil, "", config, contracts.NewNoOpNNSResolver(), nil)
 		req := httptest.NewRequest(http.MethodGet, "http://s3.local/"+cidtest.ID().EncodeToString()+"/obj", nil)
-		_, err := ctr.Authenticate(req)
+		_, err := center.Authenticate(req)
 		require.ErrorIs(t, err, auth.ErrNoAuthorizationHeader)
 	})
 
 	t.Run("contract access box rejected explicitly", func(t *testing.T) {
-		ctr := auth.New(nil, gateKey, nil, "", cache.DefaultAccessBoxConfig(zap.NewNop()), contracts.NewNoOpNNSResolver(), nil)
+		center := auth.New(nil, gateKey, nil, "", config, contracts.NewNoOpNNSResolver(), nil)
 		contractID := make([]byte, accessbox.ContractAccessBoxIDSize)
 		contractID[0] = 1
 		accessKeyID, err := accessbox.EncodeContractAccessKeyID(contractID)
 		require.NoError(t, err)
 		req := signTestRequest(t, accessKeyID, "secret")
-		_, err = ctr.Authenticate(req)
+		_, err = center.Authenticate(req)
 		require.ErrorIs(t, err, tokens.ErrAccessBoxContractUnavailable)
 		require.True(t, s3errors.IsS3Error(err, s3errors.ErrAccessDenied), "got %v", err)
 	})
 
 	t.Run("legacy access box with direct ECDSA subject succeeds", func(t *testing.T) {
-		raw, head, secret := makeLegacyBox(t, gateKey, ownerKey, false)
+		source, secret := makeLegacyBox(t, gateKey, ownerKey, false)
 		addr := oidtest.Address()
 		accessKeyID := strings.ReplaceAll(addr.String(), "/", "0")
-		ctr := auth.New(
-			staticBoxNeoFS{data: raw, head: head},
-			gateKey,
-			nil,
-			"",
-			cache.DefaultAccessBoxConfig(zap.NewNop()),
-			contracts.NewNoOpNNSResolver(),
-			nil,
-		)
+		center := auth.New(source, gateKey, nil, "", config, contracts.NewNoOpNNSResolver(), nil)
 
-		box, err := ctr.Authenticate(signTestRequest(t, accessKeyID, secret))
+		box, err := center.Authenticate(signTestRequest(t, accessKeyID, secret))
 		require.NoError(t, err)
 		require.NotNil(t, box.AccessBox)
 		require.NotNil(t, box.AccessBox.Gate.SessionTokenV2)
@@ -192,35 +177,15 @@ func TestChainlessAuth(t *testing.T) {
 	})
 
 	t.Run("legacy access box with NNS-only subject denied", func(t *testing.T) {
-		raw, head, secret := makeLegacyBox(t, gateKey, ownerKey, true)
+		source, secret := makeLegacyBox(t, gateKey, ownerKey, true)
 		addr := oidtest.Address()
 		accessKeyID := strings.ReplaceAll(addr.String(), "/", "0")
-		ctr := auth.New(
-			staticBoxNeoFS{data: raw, head: head},
-			gateKey,
-			nil,
-			"",
-			cache.DefaultAccessBoxConfig(zap.NewNop()),
-			contracts.NewNoOpNNSResolver(),
-			nil,
-		)
+		center := auth.New(source, gateKey, nil, "", config, contracts.NewNoOpNNSResolver(), nil)
 
-		_, err := ctr.Authenticate(signTestRequest(t, accessKeyID, secret))
+		_, err := center.Authenticate(signTestRequest(t, accessKeyID, secret))
 		require.ErrorIs(t, err, tokens.ErrInvalidAccessBox)
 		require.True(t, s3errors.IsS3Error(err, s3errors.ErrAccessDenied), "got %v", err)
 	})
-}
-
-type revocableAccessBox struct {
-	staticBoxNeoFS
-	removed bool
-}
-
-func (b *revocableAccessBox) ReadObject(ctx context.Context, addr oid.Address) ([]byte, *object.Object, error) {
-	if b.removed {
-		return nil, nil, apistatus.ErrObjectAlreadyRemoved
-	}
-	return b.staticBoxNeoFS.ReadObject(ctx, addr)
 }
 
 func TestAccessBoxRevocation(t *testing.T) {
@@ -228,12 +193,11 @@ func TestAccessBoxRevocation(t *testing.T) {
 	require.NoError(t, err)
 	owner, err := keys.NewPrivateKey()
 	require.NoError(t, err)
-	raw, head, secret := makeLegacyBox(t, gate, owner, false)
 	id := strings.ReplaceAll(oidtest.Address().String(), "/", "0")
 	for _, chainEnabled := range []bool{false, true} {
 		v := viper.New()
 		v.Set(cfgFSChainEnabled, chainEnabled)
-		source := &revocableAccessBox{staticBoxNeoFS: staticBoxNeoFS{data: raw, head: head}}
+		source, secret := makeLegacyBox(t, gate, owner, false)
 		center := auth.New(source, gate, nil, "", getAccessBoxCacheConfig(v, zap.NewNop()), contracts.NewNoOpNNSResolver(), nil)
 		_, err = center.Authenticate(signTestRequest(t, id, secret))
 		require.NoError(t, err)
