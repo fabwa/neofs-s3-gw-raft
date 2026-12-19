@@ -3,8 +3,8 @@ package neofs
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nspcc-dev/neofs-sdk-go/client"
@@ -14,117 +14,87 @@ import (
 )
 
 type epochSourceStub struct {
-	niEpoch atomic.Uint64
-	niErr   atomic.Pointer[error]
-	nmEpoch atomic.Uint64
-	nmVer   atomic.Uint64
-	nmErr   atomic.Pointer[error]
-	calls   atomic.Int64
+	infoEpoch, mapEpoch, version uint64
+	infoErr, mapErr              error
+	calls                        int
 }
 
 func (s *epochSourceStub) NetworkInfo(context.Context, client.PrmNetworkInfo) (netmap.NetworkInfo, error) {
-	s.calls.Add(1)
-	if errPtr := s.niErr.Load(); errPtr != nil && *errPtr != nil {
-		return netmap.NetworkInfo{}, *errPtr
-	}
-	var ni netmap.NetworkInfo
-	ni.SetCurrentEpoch(s.niEpoch.Load())
-	return ni, nil
+	s.calls++
+	var info netmap.NetworkInfo
+	info.SetCurrentEpoch(s.infoEpoch)
+	return info, s.infoErr
 }
 
 func (s *epochSourceStub) NetMapSnapshot(context.Context, client.PrmNetMapSnapshot) (netmap.NetMap, error) {
-	if errPtr := s.nmErr.Load(); errPtr != nil && *errPtr != nil {
-		return netmap.NetMap{}, *errPtr
-	}
-	var nm netmap.NetMap
-	nm.SetEpoch(s.nmEpoch.Load())
-	nm.SetVersion(s.nmVer.Load())
-	return nm, nil
+	var snapshot netmap.NetMap
+	snapshot.SetEpoch(s.mapEpoch)
+	snapshot.SetVersion(s.version)
+	return snapshot, s.mapErr
 }
 
 func TestEpochPollerRefresh(t *testing.T) {
-	src := &epochSourceStub{}
-	p := NewEpochPoller(func() NetworkEpochSource { return src }, zaptest.NewLogger(t), time.Minute)
-	changed := p.WatchNetmap(10)
+	poller := NewEpochPoller(zaptest.NewLogger(t), 5)
+	source := &epochSourceStub{infoEpoch: 7, mapEpoch: 9, version: 11}
+	snapshots := make(chan netmap.NetMap, 1)
+	poller.refresh(t.Context(), source, snapshots)
+	require.EqualValues(t, 9, poller.CurrentEpoch())
+	require.Len(t, snapshots, 1)
+	first := <-snapshots
+	require.EqualValues(t, 11, first.Version())
 
-	p.Seed(5)
-	require.Equal(t, uint64(5), p.CurrentEpoch())
+	// A busy discovery worker must not block epoch updates.
+	source.infoErr = errors.New("network info unavailable")
+	source.mapEpoch = 12
+	snapshots <- first
+	poller.refresh(t.Context(), source, snapshots)
+	require.EqualValues(t, 12, poller.CurrentEpoch())
+	require.Equal(t, first, <-snapshots)
 
-	// Epoch does not regress.
-	p.Seed(3)
-	require.Equal(t, uint64(5), p.CurrentEpoch())
+	// Offer the same version again so a failed pool switch can retry.
+	poller.refresh(t.Context(), source, snapshots)
+	require.Len(t, snapshots, 1)
+	retry := <-snapshots
+	require.Equal(t, first.Version(), retry.Version())
+	require.EqualValues(t, 12, retry.Epoch())
 
-	// NetworkInfo advances epoch; NetMapSnapshot advances epoch and version.
-	src.niEpoch.Store(7)
-	src.nmEpoch.Store(9)
-	src.nmVer.Store(11)
-	require.NoError(t, p.Refresh(context.Background()))
-	require.Equal(t, uint64(9), p.CurrentEpoch())
-	select {
-	case <-changed:
-	default:
-		t.Fatal("expected netmap change notification")
-	}
+	source.infoErr = nil
+	source.mapErr = errors.New("network map unavailable")
+	source.infoEpoch = 15
+	poller.refresh(t.Context(), source, snapshots)
+	require.EqualValues(t, 15, poller.CurrentEpoch())
+	require.Empty(t, snapshots)
 
-	// Same version does not notify again.
-	require.NoError(t, p.Refresh(context.Background()))
-	select {
-	case <-changed:
-		t.Fatal("unexpected netmap change notification for unchanged version")
-	default:
-	}
-
-	// Partial failure still updates from the healthy call.
-	niFail := errors.New("network info unavailable")
-	src.niErr.Store(&niFail)
-	src.nmEpoch.Store(12)
-	src.nmVer.Store(12)
-	require.NoError(t, p.Refresh(context.Background()))
-	require.Equal(t, uint64(12), p.CurrentEpoch())
-	select {
-	case <-changed:
-	default:
-		t.Fatal("expected netmap change notification on partial failure")
-	}
-
-	// Healthy NetworkInfo works when NetMapSnapshot fails.
-	src.niErr.Store(nil)
-	nmFail := errors.New("netmap snapshot unavailable")
-	src.nmErr.Store(&nmFail)
-	src.niEpoch.Store(15)
-	require.NoError(t, p.Refresh(context.Background()))
-	require.Equal(t, uint64(15), p.CurrentEpoch())
-
-	// Both failing returns joined error and keeps last epoch.
-	src.niErr.Store(&niFail)
-	err := p.Refresh(context.Background())
-	require.ErrorIs(t, err, niFail)
-	require.ErrorIs(t, err, nmFail)
-	require.Equal(t, uint64(15), p.CurrentEpoch())
-}
-
-func TestEpochPollerNilSource(t *testing.T) {
-	p := NewEpochPoller(func() NetworkEpochSource { return nil }, zaptest.NewLogger(t), time.Minute)
-	require.Error(t, p.Refresh(context.Background()))
+	source.infoErr = errors.New("both calls unavailable")
+	source.mapEpoch = 20
+	poller.refresh(t.Context(), source, nil)
+	require.EqualValues(t, 15, poller.CurrentEpoch())
 }
 
 func TestEpochPollerStartAndStop(t *testing.T) {
-	src := &epochSourceStub{}
-	src.niEpoch.Store(42)
-	src.nmEpoch.Store(42)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		poller := NewEpochPoller(zaptest.NewLogger(t), 5)
+		first := &epochSourceStub{infoEpoch: 3, mapEpoch: 4}
+		second := &epochSourceStub{infoEpoch: 42}
+		go poller.Run(ctx, func() NetworkEpochSource {
+			if first.calls == 0 {
+				return first
+			}
+			return second
+		}, nil)
+		time.Sleep(epochRefreshInterval)
+		synctest.Wait()
+		require.EqualValues(t, 5, poller.CurrentEpoch())
 
-	p := NewEpochPoller(func() NetworkEpochSource { return src }, zaptest.NewLogger(t), 10*time.Millisecond)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	p.Start(ctx)
-
-	require.Eventually(t, func() bool {
-		return p.CurrentEpoch() == 42 && src.calls.Load() >= 2
-	}, time.Second, 5*time.Millisecond)
-
-	cancel()
-	before := src.calls.Load()
-	time.Sleep(30 * time.Millisecond)
-	require.LessOrEqual(t, src.calls.Load(), before+1)
+		// A pool switch should be visible at the next poll.
+		time.Sleep(epochRefreshInterval)
+		synctest.Wait()
+		require.EqualValues(t, 42, poller.CurrentEpoch())
+		cancel()
+		synctest.Wait()
+		time.Sleep(epochRefreshInterval)
+		require.Equal(t, 1, second.calls)
+	})
 }

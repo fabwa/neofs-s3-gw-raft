@@ -23,6 +23,7 @@ import (
 	"github.com/nspcc-dev/neofs-s3-gw/internal/neofs/contracts"
 	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
 	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
+	"github.com/nspcc-dev/neofs-sdk-go/netmap"
 	"github.com/nspcc-dev/neofs-sdk-go/object"
 	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
 	oidtest "github.com/nspcc-dev/neofs-sdk-go/object/id/test"
@@ -32,6 +33,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type staticBoxNeoFS struct {
@@ -243,5 +245,32 @@ func TestAccessBoxRevocation(t *testing.T) {
 			require.ErrorIs(t, err, tokens.ErrInvalidAccessBox)
 			require.True(t, s3errors.IsS3Error(err, s3errors.ErrAccessDenied))
 		}
+	}
+}
+
+func TestWatchNetmapFromPool(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	app := App{log: zap.New(core)}
+	const endpoint = "grpc://localhost:8080"
+	var node netmap.NodeInfo
+	node.SetOnline()
+	node.SetNetworkEndpoints(endpoint)
+	var current, empty netmap.NetMap
+	current.SetVersion(2)
+	current.SetNodes([]netmap.NodeInfo{node})
+	empty.SetVersion(3)
+
+	// The same endpoints advance the version without redialing. Older
+	// snapshots are ignored. A failed update must retry on the next poll.
+	updates := []netmap.NetMap{current, {}, empty, empty}
+	snapshots := make(chan netmap.NetMap, len(updates))
+	for _, snapshot := range updates {
+		snapshots <- snapshot
+	}
+	close(snapshots)
+	app.watchNetmapFromPool(t.Context(), snapshots, 1, []string{endpoint})
+	require.Len(t, logs.All(), 2)
+	for _, entry := range logs.All() {
+		require.Equal(t, empty.Version(), entry.ContextMap()["version"])
 	}
 }
