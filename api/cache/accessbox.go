@@ -19,8 +19,6 @@ type (
 
 	// Config stores expiration params for cache.
 	Config struct {
-		// Disabled forces each authentication to re-read the stored access box.
-		Disabled bool
 		Size     int
 		Lifetime time.Duration
 		Logger   *zap.Logger
@@ -43,9 +41,9 @@ func DefaultAccessBoxConfig(logger *zap.Logger) *Config {
 	}
 }
 
-// NewAccessBoxCache creates an object of BucketCache.
+// NewAccessBoxCache creates an access box cache. Zero lifetime disables it.
 func NewAccessBoxCache(config *Config) *AccessBoxCache {
-	if config.Disabled {
+	if config.Lifetime <= 0 {
 		return &AccessBoxCache{}
 	}
 	gc := gcache.New(config.Size).LRU().Expiration(config.Lifetime).Build()
@@ -86,7 +84,7 @@ func (o *AccessBoxCache) Put(key string, box *accessbox.Box) error {
 // An already expired entry is deliberately not cached.
 func (o *AccessBoxCache) PutUntil(key string, box *accessbox.Box, until time.Time) error {
 	lifetime := min(time.Until(until), o.lifetime)
-	if o.cache == nil || lifetime <= 0 {
+	if lifetime <= 0 {
 		return nil
 	}
 
