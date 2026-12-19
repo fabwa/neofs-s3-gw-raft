@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nspcc-dev/neofs-contract/rpc/netmap"
+	sdknetmap "github.com/nspcc-dev/neofs-sdk-go/netmap"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -65,4 +66,40 @@ func TestNetmapEndpoints(t *testing.T) {
 			require.Equal(t, tc.want, netmapEndpoints(zaptest.NewLogger(t), tc.nodes))
 		})
 	}
+}
+
+func TestNetMapEndpoints(t *testing.T) {
+	onlineNode := func(addrs ...string) sdknetmap.NodeInfo {
+		var n sdknetmap.NodeInfo
+		n.SetOnline()
+		n.SetNetworkEndpoints(addrs...)
+		return n
+	}
+	offlineNode := func(addrs ...string) sdknetmap.NodeInfo {
+		var n sdknetmap.NodeInfo
+		n.SetOffline()
+		n.SetNetworkEndpoints(addrs...)
+		return n
+	}
+	maintNode := func(addrs ...string) sdknetmap.NodeInfo {
+		var n sdknetmap.NodeInfo
+		n.SetMaintenance()
+		n.SetNetworkEndpoints(addrs...)
+		return n
+	}
+
+	var nm sdknetmap.NetMap
+	nm.SetNodes([]sdknetmap.NodeInfo{
+		onlineNode("http://bad:8080", "grpc://one:8080", "one:8080"),
+		onlineNode("grpc://one:8080"),
+		offlineNode("two:8080"),
+		maintNode("three:8080"),
+		onlineNode("http://only-bad:8080"),
+		onlineNode("grpcs://four:8081"),
+	})
+
+	require.Equal(t, []string{"grpc://one:8080", "grpcs://four:8081"}, NetMapEndpoints(zaptest.NewLogger(t), nm))
+
+	var empty sdknetmap.NetMap
+	require.Empty(t, NetMapEndpoints(zaptest.NewLogger(t), empty))
 }

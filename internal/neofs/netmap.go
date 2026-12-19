@@ -2,15 +2,18 @@ package neofs
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/nspcc-dev/neo-go/pkg/rpcclient"
 	"github.com/nspcc-dev/neo-go/pkg/rpcclient/invoker"
 	"github.com/nspcc-dev/neo-go/pkg/util"
 	"github.com/nspcc-dev/neo-go/pkg/vm/stackitem"
 	"github.com/nspcc-dev/neofs-contract/rpc/netmap"
+	sdknetmap "github.com/nspcc-dev/neofs-sdk-go/netmap"
 	"go.uber.org/zap"
 )
 
@@ -121,6 +124,43 @@ func netmapEndpoints(log *zap.Logger, nodes []*netmap.NetmapNode2) []string {
 		endpoint, ok := nodeEndpoint(node.Addresses)
 		if !ok {
 			log.Debug("skip node with no usable address", zap.Strings("addresses", node.Addresses))
+			continue
+		}
+
+		if _, ok = seen[endpoint]; ok {
+			continue
+		}
+
+		seen[endpoint] = struct{}{}
+		endpoints = append(endpoints, endpoint)
+	}
+
+	return endpoints
+}
+
+// NetMapEndpoints returns deduplicated usable addresses of online storage nodes
+// from a NeoFS network map snapshot.
+func NetMapEndpoints(log *zap.Logger, nm sdknetmap.NetMap) []string {
+	var (
+		nodes     = nm.Nodes()
+		endpoints = make([]string, 0, len(nodes))
+		seen      = make(map[string]struct{}, len(nodes))
+	)
+
+	if log == nil {
+		log = zap.NewNop()
+	}
+	log = log.Named("netmapEndpoints")
+
+	for _, node := range nodes {
+		if !node.IsOnline() {
+			log.Info("node is not online", zap.String("node_key", hex.EncodeToString(node.PublicKey())))
+			continue
+		}
+
+		endpoint, ok := nodeEndpoint(slices.Collect(node.NetworkEndpoints()))
+		if !ok {
+			log.Debug("skip node with no usable address", zap.String("node_key", hex.EncodeToString(node.PublicKey())))
 			continue
 		}
 
