@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
 	"math/big"
 	"slices"
 
@@ -106,81 +107,57 @@ func decodeNodes(items []stackitem.Item) ([]*netmap.NetmapNode2, error) {
 	return nodes, nil
 }
 
-func netmapEndpoints(log *zap.Logger, nodes []*netmap.NetmapNode2) []string {
-	var (
-		endpoints []string
-		seen      = make(map[string]struct{}, len(nodes))
-	)
+// nodeEndpoints preserves node order and takes only the first usable address
+// per node, regardless of whether the map came from RPC or a storage peer.
+type nodeEndpoints struct {
+	addresses []string
+	seen      map[string]struct{}
+}
 
+func (e *nodeEndpoints) add(addresses iter.Seq[string]) bool {
+	for address := range addresses {
+		uri, err := nodeAddressToURI(address)
+		if err != nil {
+			continue
+		}
+		if _, found := e.seen[uri]; !found {
+			e.seen[uri] = struct{}{}
+			e.addresses = append(e.addresses, uri)
+		}
+		return true
+	}
+	return false
+}
+
+func netmapEndpoints(log *zap.Logger, nodes []*netmap.NetmapNode2) []string {
+	endpoints := nodeEndpoints{seen: make(map[string]struct{}, len(nodes))}
 	for _, node := range nodes {
 		if node.State == nil || node.State.Cmp(netmap.NodeStateOnline) != 0 {
 			if node.Key != nil {
 				log.Info("node has invalid state, or state is not online", zap.String("node_key", node.Key.StringCompressed()))
 			}
-
 			continue
 		}
-
-		endpoint, ok := nodeEndpoint(node.Addresses)
-		if !ok {
+		if !endpoints.add(slices.Values(node.Addresses)) {
 			log.Debug("skip node with no usable address", zap.Strings("addresses", node.Addresses))
-			continue
 		}
-
-		if _, ok = seen[endpoint]; ok {
-			continue
-		}
-
-		seen[endpoint] = struct{}{}
-		endpoints = append(endpoints, endpoint)
 	}
-
-	return endpoints
+	return endpoints.addresses
 }
 
 // NetMapEndpoints returns deduplicated usable addresses of online storage nodes
 // from a NeoFS network map snapshot.
-func NetMapEndpoints(log *zap.Logger, nm sdknetmap.NetMap) []string {
-	var (
-		nodes     = nm.Nodes()
-		endpoints = make([]string, 0, len(nodes))
-		seen      = make(map[string]struct{}, len(nodes))
-	)
-
-	if log == nil {
-		log = zap.NewNop()
-	}
-	log = log.Named("netmapEndpoints")
-
+func NetMapEndpoints(log *zap.Logger, snapshot sdknetmap.NetMap) []string {
+	nodes := snapshot.Nodes()
+	endpoints := nodeEndpoints{seen: make(map[string]struct{}, len(nodes))}
 	for _, node := range nodes {
 		if !node.IsOnline() {
 			log.Info("node is not online", zap.String("node_key", hex.EncodeToString(node.PublicKey())))
 			continue
 		}
-
-		endpoint, ok := nodeEndpoint(slices.Collect(node.NetworkEndpoints()))
-		if !ok {
+		if !endpoints.add(node.NetworkEndpoints()) {
 			log.Debug("skip node with no usable address", zap.String("node_key", hex.EncodeToString(node.PublicKey())))
-			continue
-		}
-
-		if _, ok = seen[endpoint]; ok {
-			continue
-		}
-
-		seen[endpoint] = struct{}{}
-		endpoints = append(endpoints, endpoint)
-	}
-
-	return endpoints
-}
-
-func nodeEndpoint(addresses []string) (string, bool) {
-	for _, addr := range addresses {
-		if uri, err := nodeAddressToURI(addr); err == nil {
-			return uri, true
 		}
 	}
-
-	return "", false
+	return endpoints.addresses
 }

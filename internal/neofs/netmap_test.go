@@ -91,7 +91,7 @@ func TestNetMapEndpoints(t *testing.T) {
 	var nm sdknetmap.NetMap
 	nm.SetNodes([]sdknetmap.NodeInfo{
 		onlineNode("http://bad:8080", "grpc://one:8080", "one:8080"),
-		onlineNode("grpc://one:8080"),
+		onlineNode("grpc://one:8080", "grpc://unused:8080"),
 		offlineNode("two:8080"),
 		maintNode("three:8080"),
 		onlineNode("http://only-bad:8080"),
