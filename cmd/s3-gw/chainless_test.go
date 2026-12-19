@@ -28,6 +28,7 @@ import (
 	oidtest "github.com/nspcc-dev/neofs-sdk-go/object/id/test"
 	"github.com/nspcc-dev/neofs-sdk-go/session/v2"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -98,6 +99,22 @@ func makeLegacyBox(t *testing.T, gateKey, ownerKey *keys.PrivateKey, useNNSOnly 
 
 	var head object.Object
 	return raw, &head, hex.EncodeToString(secret)
+}
+
+func TestGatewayBackend(t *testing.T) {
+	v := viper.New()
+	flags := pflag.NewFlagSet("backend", pflag.ContinueOnError)
+	flags.Bool(cfgFSChainEnabled, false, "")
+	flags.String(cfgRPCEndpoints, "", "")
+	require.NoError(t, v.BindPFlags(flags))
+	require.False(t, useFSChain(v))
+
+	v.Set(cfgRPCEndpoints, []string{"http://localhost:30333"})
+	require.True(t, useFSChain(v))
+	require.NoError(t, flags.Set(cfgFSChainEnabled, "false"))
+	require.False(t, useFSChain(v))
+	require.NoError(t, flags.Set(cfgFSChainEnabled, "true"))
+	require.True(t, useFSChain(v))
 }
 
 func TestValidateChainlessConfig(t *testing.T) {

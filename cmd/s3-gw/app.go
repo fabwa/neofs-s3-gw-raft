@@ -97,6 +97,15 @@ type (
 	}
 )
 
+// useFSChain preserves existing configurations that supply RPC endpoints.
+// A gateway configured with storage peers alone needs no blockchain.
+func useFSChain(v *viper.Viper) bool {
+	if v.IsSet(cfgFSChainEnabled) {
+		return v.GetBool(cfgFSChainEnabled)
+	}
+	return len(v.GetStringSlice(cfgRPCEndpoints)) != 0
+}
+
 func validateChainlessConfig(v *viper.Viper) error {
 	for _, key := range []string{cfgPolicyLocationsContractName, cfgContainerMetadataPolicy} {
 		if v.GetString(key) != "" {
@@ -110,7 +119,7 @@ func validateChainlessConfig(v *viper.Viper) error {
 }
 
 func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
-	chainEnabled := v.GetBool(cfgFSChainEnabled)
+	chainEnabled := useFSChain(v)
 
 	var (
 		rpcHTTPEndpoints  []string
@@ -429,7 +438,7 @@ func getPoolParams(logger *zap.Logger, cfg *viper.Viper) (pool.InitParameters, *
 
 	var prm pool.InitParameters
 	prm.SetStatisticCallback(poolStat.OperationCallback)
-	if !cfg.GetBool(cfgFSChainEnabled) {
+	if !useFSChain(cfg) {
 		prm.UseV2Sessions()
 	}
 
@@ -532,7 +541,7 @@ func (a *App) watchNetmapFromPool(ctx context.Context, changed <-chan struct{}, 
 				continue
 			}
 
-			// Epochs also advance the map version when membership is unchanged.
+			// A new map version can still advertise the same gateway endpoints.
 			endpoints := neofs.NetMapEndpoints(a.log, nm)
 			if !slices.Equal(active, endpoints) && a.applyNetmapEndpoints(ctx, nm.Version(), endpoints) {
 				active = endpoints
@@ -779,8 +788,8 @@ func (a *App) configReload(ctx context.Context) {
 		return
 	}
 
-	if a.cfg.GetBool(cfgFSChainEnabled) != a.chainEnabled {
-		a.log.Warn("changing fschain.enabled requires restart", zap.Bool("active", a.chainEnabled), zap.Bool("configured", a.cfg.GetBool(cfgFSChainEnabled)))
+	if useFSChain(a.cfg) != a.chainEnabled {
+		a.log.Warn("changing fschain.enabled requires restart", zap.Bool("active", a.chainEnabled), zap.Bool("configured", useFSChain(a.cfg)))
 	}
 
 	if !a.chainEnabled {
@@ -974,7 +983,7 @@ func getAccessBoxCacheConfig(v *viper.Viper, l *zap.Logger) *cache.Config {
 	cacheCfg := cache.DefaultAccessBoxConfig(l)
 	// Without FSChain, deleting the credential object is the revocation signal.
 	// Do not continue authenticating with a cached session after deletion.
-	if !v.GetBool(cfgFSChainEnabled) {
+	if !useFSChain(v) {
 		cacheCfg.Disabled = true
 		return cacheCfg
 	}

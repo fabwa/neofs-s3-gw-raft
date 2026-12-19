@@ -242,7 +242,7 @@ func newSettings() *viper.Viper {
 
 	peers := flags.StringArrayP(cfgPeers, "p", nil, "set NeoFS nodes")
 
-	flags.Bool(cfgFSChainEnabled, true, "enable Neo RPC / FS-chain integration (disable for blockchain-free storage node mode)")
+	flags.Bool(cfgFSChainEnabled, false, "enable FS-chain integration (defaults to true only with configured RPC endpoints)")
 	flags.StringP(cfgRPCEndpoints, "r", "", "set RPC endpoints")
 
 	domains := flags.StringSliceP(cfgListenDomains, "d", nil, "set domains to be listened")
@@ -252,9 +252,6 @@ func newSettings() *viper.Viper {
 	// logger:
 	v.SetDefault(cfgLoggerLevel, "debug")
 	v.SetDefault(cfgLoggerEncoding, "console")
-
-	// fschain:
-	v.SetDefault(cfgFSChainEnabled, true)
 
 	// pool:
 	v.SetDefault(cfgPoolErrorThreshold, defaultPoolErrorThreshold)

@@ -48,12 +48,9 @@ logger:
   sampling:
     enabled: true
 
-# FS-chain RPC endpoints used to resolve bucket names
+# Use the storage peers above directly. No RPC endpoint is required.
 fschain:
-  # Set to false for opt-in blockchain-free storage node mode (no Neo RPC, no NNS, no contract AccessBox).
-  enabled: true
-  endpoints:
-    - http://morph-chain.neofs.devenv:30333
+  enabled: false
 
 # Metrics
 pprof:

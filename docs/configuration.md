@@ -218,8 +218,8 @@ namespace: ""
 
 ### `fschain` section
 
-By default the gateway requires at least one reachable FS-chain RPC endpoint
-to resolve bucket names and contracts.
+With storage peers alone the gateway uses direct mode. Configuring RPC endpoints
+selects the chain backend unless `fschain.enabled` is explicitly false.
 
 ```yaml
 fschain:
@@ -232,7 +232,7 @@ variables. Separate multiple endpoints with whitespace.
 
 | Parameter   | Type       | SIGHUP reload | Default value | Description                                          |
 |-------------|------------|---------------|---------------|------------------------------------------------------|
-| `enabled`   | `bool`     | no            | `true`        | Enable FS-chain integration. Restart to change modes. |
+| `enabled`   | `bool`     | no            | RPC endpoints configured | Enable FS-chain integration. Restart to change modes. |
 | `endpoints` | `[]string` | yes           |               | FS-chain RPC endpoints. Ignored in direct mode. |
 
 #### Direct mode
@@ -266,8 +266,8 @@ removes that object, the next request fails without waiting for cache expiry.
 Keep the storage peers reachable because authentication requires a live read.
 Storage nodes enforce user and bucket quotas in physical bytes. Soft limits
 produce node warnings. Hard limits can reject uploads. Usage reports refresh
-every five seconds, so simultaneous uploads can exceed a limit before the next
-report. When quotas apply, missing or expired usage reports also block uploads.
+every five seconds. Uploads continue when accounting is unavailable, so
+concurrent uploads and missing reports can cause temporary overages.
 
 ### `wallet` section
 

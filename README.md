@@ -22,7 +22,7 @@ Minimalistic S3 gateway setup needs:
    NeoFS nodes with weighted load balancing).
  * a wallet used to fetch key and communicate with NeoFS nodes
    Passed via `--wallet` parameter or `S3_GW_WALLET_PATH` environment variable.
- * an RPC (blockchain JSON-RPC) address passed via `-r` parameter or `S3_GW_FSCHAIN_ENDPOINTS` environment variable.
+ * only for chain networks, an RPC address passed via `-r` or `S3_GW_FSCHAIN_ENDPOINTS`.
  * a `listen_address` parameter, if address `localhost:8080` is occupied already.
 
 These two commands are functionally equivalent, they run the gate with one
@@ -67,8 +67,8 @@ Choose a replication policy appropriate for your network. Use at least one
 reachable bootstrap peer, even with `peers_from_netmap: true`. For discovery,
 wait for the nodes to appear in the first populated netmap before startup.
 The gateway polls storage nodes for epochs and map changes every 15 seconds.
-Restart the gateway to change modes. Existing deployments default to
-`fschain.enabled: true`.
+Restart the gateway to change modes. With no RPC endpoints, direct mode is the default. Existing RPC endpoints
+select the chain backend unless `fschain.enabled: false` is explicit.
 
 Use Authmate with an object-backed access box and direct ECDSA identities.
 Contract access boxes, NNS subjects, contract-based placement policies and
