@@ -21,6 +21,7 @@ import (
 	"github.com/nspcc-dev/neofs-s3-gw/creds/tokens"
 	internalaccessbox "github.com/nspcc-dev/neofs-s3-gw/internal/accessbox"
 	"github.com/nspcc-dev/neofs-s3-gw/internal/neofs/contracts"
+	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
 	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
 	"github.com/nspcc-dev/neofs-sdk-go/object"
 	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
@@ -189,4 +190,41 @@ func TestChainlessAuth(t *testing.T) {
 		require.ErrorIs(t, err, tokens.ErrInvalidAccessBox)
 		require.True(t, s3errors.IsS3Error(err, s3errors.ErrAccessDenied), "got %v", err)
 	})
+}
+
+type revocableAccessBox struct {
+	staticBoxNeoFS
+	removed bool
+}
+
+func (b *revocableAccessBox) ReadObject(ctx context.Context, addr oid.Address) ([]byte, *object.Object, error) {
+	if b.removed {
+		return nil, nil, apistatus.ErrObjectAlreadyRemoved
+	}
+	return b.staticBoxNeoFS.ReadObject(ctx, addr)
+}
+
+func TestAccessBoxRevocation(t *testing.T) {
+	gate, err := keys.NewPrivateKey()
+	require.NoError(t, err)
+	owner, err := keys.NewPrivateKey()
+	require.NoError(t, err)
+	raw, head, secret := makeLegacyBox(t, gate, owner, false)
+	id := strings.ReplaceAll(oidtest.Address().String(), "/", "0")
+	for _, chainEnabled := range []bool{false, true} {
+		v := viper.New()
+		v.Set(cfgFSChainEnabled, chainEnabled)
+		source := &revocableAccessBox{staticBoxNeoFS: staticBoxNeoFS{data: raw, head: head}}
+		center := auth.New(source, gate, nil, "", getAccessBoxCacheConfig(v, zap.NewNop()), contracts.NewNoOpNNSResolver(), nil)
+		_, err = center.Authenticate(signTestRequest(t, id, secret))
+		require.NoError(t, err)
+		source.removed = true
+		_, err = center.Authenticate(signTestRequest(t, id, secret))
+		if chainEnabled {
+			require.NoError(t, err, "chain deployments retain their configured cache")
+		} else {
+			require.ErrorIs(t, err, tokens.ErrInvalidAccessBox)
+			require.True(t, s3errors.IsS3Error(err, s3errors.ErrAccessDenied))
+		}
+	}
 }

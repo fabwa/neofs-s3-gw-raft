@@ -429,6 +429,9 @@ func getPoolParams(logger *zap.Logger, cfg *viper.Viper) (pool.InitParameters, *
 
 	var prm pool.InitParameters
 	prm.SetStatisticCallback(poolStat.OperationCallback)
+	if !cfg.GetBool(cfgFSChainEnabled) {
+		prm.UseV2Sessions()
+	}
 
 	password := wallet.GetPassword(cfg, cfgWalletPassphrase)
 	key, err := wallet.GetKeyFromPath(cfg.GetString(cfgWalletPath), cfg.GetString(cfgWalletAddress), password)
@@ -969,6 +972,12 @@ func getSize(v *viper.Viper, l *zap.Logger, cfgEntry string, defaultValue int) i
 
 func getAccessBoxCacheConfig(v *viper.Viper, l *zap.Logger) *cache.Config {
 	cacheCfg := cache.DefaultAccessBoxConfig(l)
+	// Without FSChain, deleting the credential object is the revocation signal.
+	// Do not continue authenticating with a cached session after deletion.
+	if !v.GetBool(cfgFSChainEnabled) {
+		cacheCfg.Disabled = true
+		return cacheCfg
+	}
 
 	cacheCfg.Lifetime = getLifetime(v, l, cfgAccessBoxCacheLifetime, cacheCfg.Lifetime)
 	cacheCfg.Size = getSize(v, l, cfgAccessBoxCacheSize, cacheCfg.Size)

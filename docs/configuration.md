@@ -66,7 +66,12 @@ Using these flag you can configure only one address. To set multiple addresses u
 
 ### FS-chain RPC endpoints and resolving bucket names
 
-Use `-r` or `--fschain.endpoints` to configure a single FS-chain RPC endpoint:
+For a private network backed by etcd, use `--fschain.enabled=false` and
+configure at least one [storage peer](#peers-section). See the
+[direct mode settings](#fschain-section) below.
+
+With the default FS-chain integration, `-r` or `--fschain.endpoints`
+configures a single RPC endpoint.
 
 ```shell
 $ neofs-s3-gw -r http://morph-chain.neofs.devenv:30333/
@@ -213,8 +218,8 @@ namespace: ""
 
 ### `fschain` section
 
-Use this section to configure FS-chain RPC endpoints used to resolve bucket
-names. The gateway starts if it can initialize at least one endpoint.
+By default the gateway requires at least one reachable FS-chain RPC endpoint
+to resolve bucket names and contracts.
 
 ```yaml
 fschain:
@@ -227,7 +232,42 @@ variables. Separate multiple endpoints with whitespace.
 
 | Parameter   | Type       | SIGHUP reload | Default value | Description                                          |
 |-------------|------------|---------------|---------------|------------------------------------------------------|
-| `endpoints` | `[]string` | yes           |               | FS-chain RPC endpoints used to resolve bucket names. |
+| `enabled`   | `bool`     | no            | `true`        | Enable FS-chain integration. Restart to change modes. |
+| `endpoints` | `[]string` | yes           |               | FS-chain RPC endpoints. Ignored in direct mode. |
+
+#### Direct mode
+
+For a private network using the etcd catalog, keep the wallet and HTTP
+configuration and set these options in the gateway configuration.
+
+```yaml
+fschain:
+  enabled: false
+peers:
+  - address: "127.0.0.1:8080"
+peers_from_netmap: false
+placement_policy:
+  default: REP 1
+```
+
+Replace the example address with a NeoFS storage node endpoint. Choose a
+placement policy suitable for the network. The gateway talks to storage nodes
+over gRPC and needs no etcd credentials. Leave `placement_policy.contract_name`
+and `neofs.metadata_policy` unset. Bucket names resolve through container
+domains. The SDK pool uses time-based V2 sessions for internal operations.
+
+Use the private Console or Authmate to issue object-backed access keys for the
+gateway wallet's public key. The access key ID combines the container ID, the
+character `0` and the object ID. Use direct ECDSA users and subjects. Contract
+access boxes and NNS subjects require FS-chain integration.
+
+The gateway reads the access-box object on each authentication. After revocation
+removes that object, the next request fails without waiting for cache expiry.
+Keep the storage peers reachable because authentication requires a live read.
+Storage nodes enforce user and bucket quotas in physical bytes. Soft limits
+produce node warnings. Hard limits can reject uploads. Usage reports refresh
+every five seconds, so simultaneous uploads can exceed a limit before the next
+report. When quotas apply, missing or expired usage reports also block uploads.
 
 ### `wallet` section
 
@@ -272,11 +312,13 @@ peers:
 | `priority` | `int`    | `1`           | It allows to group nodes and don't switch group until all nodes with the same priority will be unhealthy. The lower the value, the higher the priority. |
 | `weight`   | `float`  | `1`           | Weight of node in the group with the same priority. Distribute requests to nodes proportionally to these values.                                        |
 
-With `peers_from_netmap` enabled the gateway instead takes node addresses from the
-NeoFS network map, which it reads from the `netmap` contract. A node is used
-if it is online in the network map and announces an address the gateway can
-dial. When a new network map version appears, the gateway switches to a new connection pool
-built from the new addresses; the previous pool is closed a minute later.
+With `peers_from_netmap` enabled the gateway takes online node addresses
+from the NeoFS network map. With FS-chain integration it reads the `netmap`
+contract. Direct mode requires at least one configured bootstrap peer and a
+populated map at startup. It polls storage nodes every 15 seconds and refreshes
+the pool when the usable endpoints change. If the new list is empty or dialing
+fails, the gateway keeps the current pool. After a successful switch it closes
+the previous pool a minute later.
 
 ### `placement_policy` section
 
@@ -399,7 +441,7 @@ cache:
 | `names`         | [Cache config](#cache-subsection) | `lifetime: 0s`<br>`size: 10000`   | Cache of current version lookups by object name (object ID, tags and lock info) used by GET and HEAD. Zero `lifetime` disables it, which is the default: the cache doesn't see changes made through other gateway instances and speeds up only requests for very small objects. |
 | `buckets`       | [Cache config](#cache-subsection) | `lifetime: 60s`<br>`size: 1000`   | Cache which contains mapping of bucket name to bucket info.                            |
 | `system`        | [Cache config](#cache-subsection) | `lifetime: 5m`<br>`size: 10000`   | Cache for system objects in a bucket: bucket settings, notification configuration etc. |
-| `accessbox`     | [Cache config](#cache-subsection) | `lifetime: 10m`<br>`size: 100`    | Cache of decoded access boxes. Contract-backed entries are never retained past their expiry. A cached entry can keep a box affected by `Revoke`, `RevokeOwner`, or `Remove` usable until it expires. |
+| `accessbox`     | [Cache config](#cache-subsection) | `lifetime: 10m`<br>`size: 100`    | Direct mode bypasses this cache. With FS-chain integration, this caches decoded access boxes. Contract-backed entries are never retained past their expiry. A cached entry can keep a box affected by `Revoke`, `RevokeOwner`, or `Remove` usable until it expires. |
 | `accesscontrol` | [Cache config](#cache-subsection) | `lifetime: 1m`<br>`size: 100000`  | Cache which stores owner to cache operation mapping.                                   |
 
 #### `cache` subsection
