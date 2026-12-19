@@ -1660,7 +1660,7 @@ func (n *layer) AbortMultipartUpload(ctx context.Context, p *UploadInfoParams) e
 
 	parts, err := n.multipartMetaGetOIDsForAbort(ctx, p.Bkt, p.UploadID)
 	if err != nil {
-		return nil
+		return err
 	}
 
 	for _, id := range parts {
