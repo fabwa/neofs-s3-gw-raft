@@ -37,7 +37,7 @@ func (s *catalogStub) Container(_ context.Context, id cid.ID) (*container.Contai
 func TestCatalogResolution(t *testing.T) {
 	a, b := cidtest.ID(), cidtest.ID()
 	s := &catalogStub{ids: []cid.ID{a, b}, names: map[cid.ID]string{a: "logs", b: "logs.dev"}}
-	r := NewCatalogContainer(s)
+	r := CatalogResolver{Source: s}
 	got, err := r.ResolveCID(t.Context(), "logs", "dev")
 	require.NoError(t, err)
 	require.Equal(t, b, got)

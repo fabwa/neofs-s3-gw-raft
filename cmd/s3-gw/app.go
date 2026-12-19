@@ -303,14 +303,12 @@ func (a *App) init(ctx context.Context, anonSigner user.Signer, neoFS *neofs.Neo
 }
 
 func (a *App) initLayer(ctx context.Context, anonSigner user.Signer, neoFS *neofs.NeoFS) {
-	a.initResolver(ctx)
-
 	var err error
 	layerCfg := &layer.Config{
 		Caches:    getCacheOptions(a.cfg, a.log),
 		GateKey:   a.gateKey,
 		Anonymous: anonSigner.UserID(),
-		Resolver:  a.resolverContainer,
+		Resolver:  a.initResolver(ctx),
 	}
 
 	// prepare object layer
@@ -394,11 +392,10 @@ func (a *App) initMetrics(p func() *pool.Pool) {
 	a.metrics = newAppMetrics(a.log, gateMetricsProvider, a.cfg.GetBool(cfgPrometheusEnabled))
 }
 
-func (a *App) initResolver(ctx context.Context) {
+func (a *App) initResolver(ctx context.Context) layer.Resolver {
 	if !a.chainEnabled {
 		a.log.Info("resolving bucket domains via storage nodes")
-		a.resolverContainer = resolver.NewCatalogContainer(a.neoFS)
-		return
+		return resolver.CatalogResolver{Source: a.neoFS}
 	}
 
 	endpoints := a.cfg.GetStringSlice(cfgRPCEndpoints)
@@ -411,6 +408,7 @@ func (a *App) initResolver(ctx context.Context) {
 	}
 
 	a.resolverContainer = res
+	return res
 }
 
 func newMaxClients(cfg *viper.Viper) api.MaxClients {

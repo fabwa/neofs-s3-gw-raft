@@ -16,29 +16,25 @@ import (
 // ErrCatalogUnavailable distinguishes a failed lookup from an unused name.
 var ErrCatalogUnavailable = errors.New("container catalog unavailable")
 
-type catalog interface {
-	UserContainers(context.Context, user.ID) ([]cid.ID, error)
-	Container(context.Context, cid.ID) (*container.Container, error)
+// CatalogResolver resolves bucket names through the storage nodes' domain index.
+type CatalogResolver struct {
+	Source interface {
+		UserContainers(context.Context, user.ID) ([]cid.ID, error)
+		Container(context.Context, cid.ID) (*container.Container, error)
+	}
 }
 
-type catalogResolver struct{ source catalog }
-
-// NewCatalogContainer resolves names via the storage nodes' domain index.
-func NewCatalogContainer(source catalog) *Container {
-	return &Container{resolver: catalogResolver{source}}
-}
-
-func (r catalogResolver) ResolveCID(ctx context.Context, name, namespace string) (cid.ID, error) {
+func (r CatalogResolver) ResolveCID(ctx context.Context, name, namespace string) (cid.ID, error) {
 	domain := nnsContainerDomain(name, namespace)
 	// A proxy or an older node may drop or ignore the filter. Always match
 	// against the returned descriptor, never trust the first returned ID.
 	listCtx := metadata.AppendToOutgoingContext(ctx, "neofs-container-domain", domain)
-	ids, err := r.source.UserContainers(listCtx, user.ID{})
+	ids, err := r.Source.UserContainers(listCtx, user.ID{})
 	if err != nil {
 		return cid.ID{}, fmt.Errorf("%w: list: %w", ErrCatalogUnavailable, err)
 	}
 	for _, id := range ids {
-		c, err := r.source.Container(ctx, id)
+		c, err := r.Source.Container(ctx, id)
 		if errors.Is(err, apistatus.ErrContainerNotFound) {
 			continue
 		}
