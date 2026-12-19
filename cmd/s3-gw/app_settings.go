@@ -111,7 +111,8 @@ const ( // Settings.
 	cfgPeersFromNetmap = "peers_from_netmap"
 
 	// NeoGo.
-	cfgRPCEndpoints = "fschain.endpoints"
+	cfgFSChainEnabled = "fschain.enabled"
+	cfgRPCEndpoints   = "fschain.endpoints"
 
 	// Application.
 	cfgApplicationBuildTime = "app.build_time"
@@ -241,6 +242,7 @@ func newSettings() *viper.Viper {
 
 	peers := flags.StringArrayP(cfgPeers, "p", nil, "set NeoFS nodes")
 
+	flags.Bool(cfgFSChainEnabled, true, "enable Neo RPC / FS-chain integration (disable for blockchain-free storage node mode)")
 	flags.StringP(cfgRPCEndpoints, "r", "", "set RPC endpoints")
 
 	domains := flags.StringSliceP(cfgListenDomains, "d", nil, "set domains to be listened")
@@ -250,6 +252,9 @@ func newSettings() *viper.Viper {
 	// logger:
 	v.SetDefault(cfgLoggerLevel, "debug")
 	v.SetDefault(cfgLoggerEncoding, "console")
+
+	// fschain:
+	v.SetDefault(cfgFSChainEnabled, true)
 
 	// pool:
 	v.SetDefault(cfgPoolErrorThreshold, defaultPoolErrorThreshold)
@@ -359,6 +364,9 @@ func bindFlags(v *viper.Viper, flags *pflag.FlagSet) error {
 		return err
 	}
 	if err := v.BindPFlag(cfgMaxClientsDeadline, flags.Lookup(cfgMaxClientsDeadline)); err != nil {
+		return err
+	}
+	if err := v.BindPFlag(cfgFSChainEnabled, flags.Lookup(cfgFSChainEnabled)); err != nil {
 		return err
 	}
 	if err := v.BindPFlag(cfgRPCEndpoints, flags.Lookup(cfgRPCEndpoints)); err != nil {

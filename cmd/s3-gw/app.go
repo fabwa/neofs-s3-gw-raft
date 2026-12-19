@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -32,6 +33,7 @@ import (
 	"github.com/nspcc-dev/neofs-sdk-go/client"
 	"github.com/nspcc-dev/neofs-sdk-go/netmap"
 	"github.com/nspcc-dev/neofs-sdk-go/pool"
+	"github.com/nspcc-dev/neofs-sdk-go/session/v2"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
@@ -57,6 +59,7 @@ type (
 		settings          *appSettings
 		maxClients        api.MaxClients
 		contracts         contracts.ResolvedContracts
+		chainEnabled      bool
 
 		webDone chan struct{}
 		wrkDone chan struct{}
@@ -94,12 +97,42 @@ type (
 	}
 )
 
-func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
-	var rpcHTTPEndpoints = v.GetStringSlice(cfgRPCEndpoints)
+func validateChainlessConfig(v *viper.Viper) error {
+	for _, key := range []string{cfgPolicyLocationsContractName, cfgContainerMetadataPolicy} {
+		if v.GetString(key) != "" {
+			return fmt.Errorf("%s is not supported when %s is false", key, cfgFSChainEnabled)
+		}
+	}
+	if len(fetchPeers(zap.NewNop(), v)) == 0 {
+		return fmt.Errorf("at least one peer in %s is required when %s is false", cfgPeers, cfgFSChainEnabled)
+	}
+	return nil
+}
 
-	resolvedContracts, err := contracts.ResolveContracts(ctx, log.logger, rpcHTTPEndpoints)
-	if err != nil {
-		log.logger.Fatal("resolve contracts failed", zap.Error(err), zap.Strings("endpoints", rpcHTTPEndpoints))
+func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
+	chainEnabled := v.GetBool(cfgFSChainEnabled)
+
+	var (
+		rpcHTTPEndpoints  []string
+		resolvedContracts contracts.ResolvedContracts
+		err               error
+	)
+
+	if chainEnabled {
+		rpcHTTPEndpoints = v.GetStringSlice(cfgRPCEndpoints)
+
+		resolvedContracts, err = contracts.ResolveContracts(ctx, log.logger, rpcHTTPEndpoints)
+		if err != nil {
+			log.logger.Fatal("resolve contracts failed", zap.Error(err), zap.Strings("endpoints", rpcHTTPEndpoints))
+		}
+	} else {
+		if err = validateChainlessConfig(v); err != nil {
+			log.logger.Fatal("invalid chainless configuration", zap.Error(err))
+		}
+		if eps := v.GetStringSlice(cfgRPCEndpoints); len(eps) > 0 {
+			log.logger.Warn("ignoring fschain endpoints in blockchain-free mode", zap.Strings("endpoints", eps))
+		}
+		log.logger.Info("starting in blockchain-free storage node mode (no Neo RPC, no NNS, no contract AccessBox)")
 	}
 
 	poolPrm, key := getPoolParams(log.logger, v)
@@ -107,11 +140,10 @@ func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
 	var (
 		conns         *pool.Pool
 		netmapVersion uint64
+		peers         []string
 	)
 
-	if v.GetBool(cfgPeersFromNetmap) {
-		var peers []string
-
+	if chainEnabled && v.GetBool(cfgPeersFromNetmap) {
 		netmapVersion, peers = getNetmapPeers(ctx, log.logger, v, resolvedContracts.NetMapContract)
 		conns, err = dialPool(ctx, poolPrm, pool.NewFlatNodeParams(peers))
 	} else {
@@ -137,6 +169,37 @@ func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
 		log.logger.Fatal("newApp: networkInfo", zap.Error(err))
 	}
 
+	initialEpoch := ni.CurrentEpoch()
+	if !chainEnabled {
+		nm, nmErr := conns.NetMapSnapshot(ctx, client.PrmNetMapSnapshot{})
+		if nmErr != nil {
+			if v.GetBool(cfgPeersFromNetmap) {
+				log.logger.Fatal("failed to read netmap snapshot", zap.Error(nmErr))
+			}
+			log.logger.Warn("failed to seed epoch from netmap snapshot; using NetworkInfo epoch", zap.Error(nmErr))
+		} else {
+			if nm.Epoch() > initialEpoch {
+				initialEpoch = nm.Epoch()
+			}
+			netmapVersion = nm.Version()
+
+			if v.GetBool(cfgPeersFromNetmap) {
+				peers = neofs.NetMapEndpoints(log.logger, nm)
+				if len(peers) == 0 {
+					log.logger.Fatal("no usable nodes in network map snapshot")
+				}
+				log.logger.Info("using nodes from network map snapshot", zap.Uint64("version", netmapVersion), zap.Strings("addresses", peers))
+
+				next, dialErr := dialPool(ctx, poolPrm, pool.NewFlatNodeParams(peers))
+				if dialErr != nil {
+					log.logger.Fatal("failed to create connection pool from netmap snapshot", zap.Error(dialErr))
+				}
+				_ = conns.Close()
+				conns = next
+			}
+		}
+	}
+
 	neofsCfg := neofs.Config{
 		MaxObjectSize:           int64(ni.MaxObjectSize()),
 		IsSlicerEnabled:         v.GetBool(cfgSlicerEnabled),
@@ -151,16 +214,33 @@ func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
 		log.logger.Fatal("unsupported config value", zap.String("option", cfgContainerMetadataPolicy))
 	}
 
-	var wsEndpoints = make([]string, len(rpcHTTPEndpoints))
-	for i, endpoint := range rpcHTTPEndpoints {
-		wsEndpoints[i], err = httpToWS(endpoint)
-		if err != nil {
-			log.logger.Fatal("endpoint conversion failed", zap.Error(err), zap.String("enpoint", endpoint))
-		}
-	}
+	var (
+		neoFS         *neofs.NeoFS
+		epochListener *neofs.EpochListener
+		epochPoller   *neofs.EpochPoller
+		nnsResolver   session.NNSResolver
+	)
 
-	epochListener := neofs.NewEpochListener(wsEndpoints, log.logger, resolvedContracts.NetMapContract)
-	neoFS := neofs.NewNeoFS(conns, signer, anonSigner, neofsCfg, epochListener)
+	if chainEnabled {
+		var wsEndpoints = make([]string, len(rpcHTTPEndpoints))
+		for i, endpoint := range rpcHTTPEndpoints {
+			wsEndpoints[i], err = httpToWS(endpoint)
+			if err != nil {
+				log.logger.Fatal("endpoint conversion failed", zap.Error(err), zap.String("enpoint", endpoint))
+			}
+		}
+
+		epochListener = neofs.NewEpochListener(wsEndpoints, log.logger, resolvedContracts.NetMapContract)
+		neoFS = neofs.NewNeoFS(conns, signer, anonSigner, neofsCfg, epochListener)
+		nnsResolver = contracts.NewNNSResolver(resolvedContracts.NNSContractReader)
+	} else {
+		epochPoller = neofs.NewEpochPoller(func() neofs.NetworkEpochSource {
+			return neoFS.Pool()
+		}, log.logger, neofs.DefaultEpochRefreshInterval)
+		epochPoller.Seed(initialEpoch)
+		neoFS = neofs.NewNeoFS(conns, signer, anonSigner, neofsCfg, epochPoller)
+		nnsResolver = contracts.NewNoOpNNSResolver()
+	}
 
 	// prepare auth center
 	ctr := auth.New(
@@ -169,7 +249,7 @@ func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
 		v.GetStringSlice(cfgAllowedAccessKeyIDPrefixes),
 		v.GetString(cfgNamespace),
 		getAccessBoxCacheConfig(v, log.logger),
-		contracts.NewNNSResolver(resolvedContracts.NNSContractReader),
+		nnsResolver,
 		resolvedContracts.AccessBoxContractReader,
 	)
 
@@ -185,16 +265,25 @@ func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
 
 		poolPrm: poolPrm,
 
-		maxClients: newMaxClients(v),
-		settings:   newAppSettings(ctx, log, v),
-		contracts:  resolvedContracts,
+		maxClients:   newMaxClients(v),
+		settings:     newAppSettings(ctx, log, v, chainEnabled),
+		contracts:    resolvedContracts,
+		chainEnabled: chainEnabled,
 	}
 
-	if v.GetBool(cfgPeersFromNetmap) {
-		go app.watchNetmap(ctx, epochListener.WatchNetmap(netmapVersion), rpcHTTPEndpoints, resolvedContracts.NetMapContract)
-	}
+	if chainEnabled {
+		if v.GetBool(cfgPeersFromNetmap) {
+			go app.watchNetmap(ctx, epochListener.WatchNetmap(netmapVersion), rpcHTTPEndpoints, resolvedContracts.NetMapContract)
+		}
 
-	epochListener.ListenNotifications(ctx)
+		epochListener.ListenNotifications(ctx)
+	} else {
+		if v.GetBool(cfgPeersFromNetmap) {
+			go app.watchNetmapFromPool(ctx, epochPoller.WatchNetmap(netmapVersion), peers)
+		}
+
+		epochPoller.Start(ctx)
+	}
 
 	app.init(ctx, anonSigner, neoFS)
 
@@ -252,7 +341,7 @@ func loadLocations(v *viper.Viper) (map[string]string, error) {
 	return locations, nil
 }
 
-func newAppSettings(ctx context.Context, log *Logger, v *viper.Viper) *appSettings {
+func newAppSettings(ctx context.Context, log *Logger, v *viper.Viper, chainEnabled bool) *appSettings {
 	locations, err := loadLocations(v)
 	if err != nil {
 		log.logger.Fatal("load locations failed", zap.Error(err))
@@ -266,6 +355,9 @@ func newAppSettings(ctx context.Context, log *Logger, v *viper.Viper) *appSettin
 	var policyProvider servicePolicyProvider = &noOpStoragePolicyProvider{}
 
 	if contractName := v.GetString(cfgPolicyLocationsContractName); contractName != "" {
+		if !chainEnabled {
+			log.logger.Fatal("contract storage policy provider is not supported in blockchain-free mode", zap.String("contract_name", contractName))
+		}
 		policyProvider, err = newStoragePolicyProvider(ctx, contractName, v.GetStringSlice(cfgRPCEndpoints))
 		if err != nil {
 			log.logger.Fatal("failed to init provider", zap.Error(err))
@@ -300,6 +392,12 @@ func (a *App) initMetrics(p func() *pool.Pool) {
 }
 
 func (a *App) initResolver(ctx context.Context) {
+	if !a.chainEnabled {
+		a.log.Info("resolving bucket domains via storage nodes")
+		a.resolverContainer = resolver.NewCatalogContainer(a.neoFS)
+		return
+	}
+
 	endpoints := a.cfg.GetStringSlice(cfgRPCEndpoints)
 
 	a.log.Info("rpc endpoints", zap.Strings("address", endpoints))
@@ -419,6 +517,27 @@ func (a *App) watchNetmap(ctx context.Context, changed <-chan struct{}, rpcEndpo
 	}
 }
 
+func (a *App) watchNetmapFromPool(ctx context.Context, changed <-chan struct{}, active []string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+			nm, err := a.neoFS.Pool().NetMapSnapshot(ctx, client.PrmNetMapSnapshot{})
+			if err != nil {
+				a.log.Warn("failed to read network map snapshot", zap.Error(err))
+				continue
+			}
+
+			// Epochs also advance the map version when membership is unchanged.
+			endpoints := neofs.NetMapEndpoints(a.log, nm)
+			if !slices.Equal(active, endpoints) && a.applyNetmapEndpoints(ctx, nm.Version(), endpoints) {
+				active = endpoints
+			}
+		}
+	}
+}
+
 func (a *App) updatePeers(ctx context.Context, rpcEndpoints []string, netMapContract util.Uint160) {
 	version, endpoints, err := neofs.NetmapNodes(ctx, a.log, rpcEndpoints, netMapContract)
 	if err != nil {
@@ -426,16 +545,20 @@ func (a *App) updatePeers(ctx context.Context, rpcEndpoints []string, netMapCont
 		return
 	}
 
+	a.applyNetmapEndpoints(ctx, version, endpoints)
+}
+
+func (a *App) applyNetmapEndpoints(ctx context.Context, version uint64, endpoints []string) bool {
 	if len(endpoints) == 0 {
 		a.log.Warn("no usable nodes in network map, keep using the current connection pool", zap.Uint64("version", version))
-		return
+		return false
 	}
 
 	p, err := dialPool(ctx, a.poolPrm, pool.NewFlatNodeParams(endpoints))
 	if err != nil {
 		a.log.Warn("failed to update connection pool, keep using the current one",
 			zap.Uint64("version", version), zap.Strings("addresses", endpoints), zap.Error(err))
-		return
+		return false
 	}
 
 	var old = a.neoFS.SetPool(p)
@@ -447,6 +570,7 @@ func (a *App) updatePeers(ctx context.Context, rpcEndpoints []string, netMapCont
 			a.log.Warn("failed to close previous connection pool", zap.Error(err))
 		}
 	})
+	return true
 }
 
 func newPlacementPolicy(defaultPolicy string, regionPolicyFilepath string, locations map[string]string) (*placementPolicy, error) {
@@ -652,8 +776,20 @@ func (a *App) configReload(ctx context.Context) {
 		return
 	}
 
-	if err := a.resolverContainer.UpdateResolvers(ctx, a.cfg.GetStringSlice(cfgRPCEndpoints)); err != nil {
-		a.log.Warn("failed to update resolvers", zap.Error(err))
+	if a.cfg.GetBool(cfgFSChainEnabled) != a.chainEnabled {
+		a.log.Warn("changing fschain.enabled requires restart", zap.Bool("active", a.chainEnabled), zap.Bool("configured", a.cfg.GetBool(cfgFSChainEnabled)))
+	}
+
+	if !a.chainEnabled {
+		if err := validateChainlessConfig(a.cfg); err != nil {
+			a.log.Warn("skipping incompatible config reload", zap.Error(err))
+			return
+		}
+	}
+	if a.chainEnabled {
+		if err := a.resolverContainer.UpdateResolvers(ctx, a.cfg.GetStringSlice(cfgRPCEndpoints)); err != nil {
+			a.log.Warn("failed to update resolvers", zap.Error(err))
+		}
 	}
 
 	if err := a.updateServers(); err != nil {
@@ -691,9 +827,13 @@ func (a *App) updateSettings(ctx context.Context) {
 
 	var policyProvider servicePolicyProvider = &noOpStoragePolicyProvider{}
 	if contractName := a.cfg.GetString(cfgPolicyLocationsContractName); contractName != "" {
-		policyProvider, err = newStoragePolicyProvider(ctx, contractName, a.cfg.GetStringSlice(cfgRPCEndpoints))
-		if err != nil {
-			a.log.Warn("failed to init policy provider", zap.Error(err))
+		if !a.chainEnabled {
+			a.log.Warn("ignoring placement_policy.contract_name in blockchain-free mode", zap.String("contract_name", contractName))
+		} else {
+			policyProvider, err = newStoragePolicyProvider(ctx, contractName, a.cfg.GetStringSlice(cfgRPCEndpoints))
+			if err != nil {
+				a.log.Warn("failed to init policy provider", zap.Error(err))
+			}
 		}
 	}
 

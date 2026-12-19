@@ -45,6 +45,38 @@ $ S3_GW_PEERS_0_ADDRESS=grpcs://192.168.130.72:8080 \
   neofs-s3-gw
 ```
 
+### Private networks without a blockchain
+
+For storage nodes using the etcd catalog, add the following settings to the
+gateway configuration. Keep the gateway wallet and HTTP server settings.
+Use storage node addresses here. The gateway needs no etcd credentials.
+
+```yaml
+fschain:
+  enabled: false
+peers:
+  - address: "127.0.0.1:8080"
+    priority: 1
+    weight: 1
+peers_from_netmap: false
+placement_policy:
+  default: REP 1
+```
+
+Choose a replication policy appropriate for your network. Use at least one
+reachable bootstrap peer, even with `peers_from_netmap: true`. For discovery,
+wait for the nodes to appear in the first populated netmap before startup.
+The gateway polls storage nodes for epochs and map changes every 15 seconds.
+Restart the gateway to change modes. Existing deployments default to
+`fschain.enabled: true`.
+
+Use Authmate with an object-backed access box and direct ECDSA identities.
+Contract access boxes, NNS subjects, contract-based placement policies and
+`neofs.metadata_policy` require a chain. Named buckets use registered container
+domains. The gateway checks each returned domain, including its namespace.
+If an intermediary drops the optional `neofs-container-domain` gRPC metadata,
+a name lookup can require scanning the container list.
+
 ## Domains
 
 By default, s3-gw enable only `path-style access`. 
