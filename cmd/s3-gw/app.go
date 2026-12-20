@@ -967,9 +967,9 @@ func getSize(v *viper.Viper, l *zap.Logger, cfgEntry string, defaultValue int) i
 
 func getAccessBoxCacheConfig(v *viper.Viper, l *zap.Logger) *cache.Config {
 	cacheCfg := cache.DefaultAccessBoxConfig(l)
-	// Without FSChain, deleting the credential object is the revocation signal.
-	// Do not continue authenticating with a cached session after deletion.
-	if !useFSChain(v) {
+	// Match the upstream lifetime for comparable authentication costs. Direct
+	// mode can opt into immediate revocation by reading the box on every request.
+	if !useFSChain(v) && v.IsSet(cfgAccessBoxCacheLifetime) && v.GetDuration(cfgAccessBoxCacheLifetime) == 0 {
 		cacheCfg.Lifetime = 0
 		return cacheCfg
 	}

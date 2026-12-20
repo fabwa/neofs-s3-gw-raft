@@ -8,12 +8,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4amz "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/nspcc-dev/neo-go/pkg/crypto/keys"
 	"github.com/nspcc-dev/neofs-s3-gw/api/auth"
+	"github.com/nspcc-dev/neofs-s3-gw/api/cache"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
 	"github.com/nspcc-dev/neofs-s3-gw/authmate"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
@@ -194,21 +196,42 @@ func TestAccessBoxRevocation(t *testing.T) {
 	owner, err := keys.NewPrivateKey()
 	require.NoError(t, err)
 	id := strings.ReplaceAll(oidtest.Address().String(), "/", "0")
-	for _, chainEnabled := range []bool{false, true} {
-		v := viper.New()
-		v.Set(cfgFSChainEnabled, chainEnabled)
-		source, secret := makeLegacyBox(t, gate, owner, false)
-		center := auth.New(source, gate, nil, "", getAccessBoxCacheConfig(v, zap.NewNop()), contracts.NewNoOpNNSResolver(), nil)
-		_, err = center.Authenticate(signTestRequest(t, id, secret))
-		require.NoError(t, err)
-		source.removed = true
-		_, err = center.Authenticate(signTestRequest(t, id, secret))
-		if chainEnabled {
-			require.NoError(t, err, "chain deployments retain their configured cache")
-		} else {
-			require.ErrorIs(t, err, tokens.ErrInvalidAccessBox)
-			require.True(t, s3errors.IsS3Error(err, s3errors.ErrAccessDenied))
-		}
+	for _, tc := range []struct {
+		name     string
+		chain    bool
+		lifetime string
+		want     time.Duration
+	}{
+		{"chain", true, "", cache.DefaultAccessBoxCacheLifetime},
+		{"direct", false, "", cache.DefaultAccessBoxCacheLifetime},
+		{"short", false, "3s", 3 * time.Second},
+		{"uncached", false, "0s", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := viper.New()
+				v.Set(cfgFSChainEnabled, tc.chain)
+				if tc.lifetime != "" {
+					v.Set(cfgAccessBoxCacheLifetime, tc.lifetime)
+				}
+				cfg := getAccessBoxCacheConfig(v, zap.NewNop())
+				require.Equal(t, tc.want, cfg.Lifetime)
+				source, secret := makeLegacyBox(t, gate, owner, false)
+				center := auth.New(source, gate, nil, "", cfg, contracts.NewNoOpNNSResolver(), nil)
+				_, err := center.Authenticate(signTestRequest(t, id, secret))
+				require.NoError(t, err)
+				source.removed = true
+				if tc.want > 0 {
+					time.Sleep(tc.want - time.Nanosecond)
+					_, err = center.Authenticate(signTestRequest(t, id, secret))
+					require.NoError(t, err)
+					time.Sleep(2 * time.Nanosecond)
+				}
+				_, err = center.Authenticate(signTestRequest(t, id, secret))
+				require.ErrorIs(t, err, tokens.ErrInvalidAccessBox)
+				require.True(t, s3errors.IsS3Error(err, s3errors.ErrAccessDenied))
+			})
+		})
 	}
 }
 

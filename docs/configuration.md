@@ -261,9 +261,12 @@ gateway wallet's public key. The access key ID combines the container ID, the
 character `0` and the object ID. Use direct ECDSA users and subjects. Contract
 access boxes and NNS subjects require FS-chain integration.
 
-The gateway reads the access-box object on each authentication. After revocation
-removes that object, the next request fails without waiting for cache expiry.
-Keep the storage peers reachable because authentication requires a live read.
+Each gateway caches decoded access boxes for 10 minutes by default. After
+you delete a credential object, a gateway that cached it can still accept the
+key until its entry expires. Set `cache.accessbox.lifetime: 0s` on every
+direct gateway to check the object on each request. This requires a live
+storage read for authentication.
+
 Storage nodes enforce user and bucket quotas in physical bytes. Soft limits
 produce node warnings. Hard limits can reject uploads. Usage reports refresh
 every five seconds. Uploads continue when accounting is unavailable, so
@@ -441,7 +444,7 @@ cache:
 | `names`         | [Cache config](#cache-subsection) | `lifetime: 0s`<br>`size: 10000`   | Cache of current version lookups by object name (object ID, tags and lock info) used by GET and HEAD. Zero `lifetime` disables it, which is the default: the cache doesn't see changes made through other gateway instances and speeds up only requests for very small objects. |
 | `buckets`       | [Cache config](#cache-subsection) | `lifetime: 60s`<br>`size: 1000`   | Cache which contains mapping of bucket name to bucket info.                            |
 | `system`        | [Cache config](#cache-subsection) | `lifetime: 5m`<br>`size: 10000`   | Cache for system objects in a bucket: bucket settings, notification configuration etc. |
-| `accessbox`     | [Cache config](#cache-subsection) | `lifetime: 10m`<br>`size: 100`    | Direct mode bypasses this cache. With FS-chain integration, this caches decoded access boxes. Contract-backed entries are never retained past their expiry. A cached entry can keep a box affected by `Revoke`, `RevokeOwner`, or `Remove` usable until it expires. |
+| `accessbox`     | [Cache config](#cache-subsection) | `lifetime: 10m`<br>`size: 100`    | Caches decoded access boxes in both modes. Set the lifetime to zero in direct mode to disable caching. Contract-backed entries are never retained past their expiry. A cached entry can keep a box affected by `Revoke`, `RevokeOwner`, or `Remove` usable until it expires. |
 | `accesscontrol` | [Cache config](#cache-subsection) | `lifetime: 1m`<br>`size: 100000`  | Cache which stores owner to cache operation mapping.                                   |
 
 #### `cache` subsection
