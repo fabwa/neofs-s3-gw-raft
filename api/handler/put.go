@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -1015,6 +1014,14 @@ func isLockEnabled(header http.Header) bool {
 	return lockEnabled
 }
 
+// checkBucketName validates the name of a bucket being created. It must not be
+// used to reject requests to existing buckets, which may have names that are no
+// longer allowed.
+//
+// Dots are refused, unlike in AWS S3: the container domain of a bucket is
+// "<bucket>[.<namespace>].container", so a bucket "photos.team" of the default
+// namespace would take the domain of the bucket "photos" of the namespace "team".
+// This also rules out names formatted as IP addresses.
 func checkBucketName(bucketName string) error {
 	if len(bucketName) < 3 || len(bucketName) > 63 {
 		return s3errors.GetAPIError(s3errors.ErrInvalidBucketName)
@@ -1023,22 +1030,13 @@ func checkBucketName(bucketName string) error {
 	if strings.HasPrefix(bucketName, "xn--") || strings.HasSuffix(bucketName, "-s3alias") {
 		return s3errors.GetAPIError(s3errors.ErrInvalidBucketName)
 	}
-	if net.ParseIP(bucketName) != nil {
+	if strings.HasPrefix(bucketName, "-") || strings.HasSuffix(bucketName, "-") {
 		return s3errors.GetAPIError(s3errors.ErrInvalidBucketName)
 	}
 
-	labels := strings.SplitSeq(bucketName, ".")
-	for label := range labels {
-		if len(label) == 0 {
+	for _, r := range bucketName {
+		if !isAlphaNum(r) && r != '-' {
 			return s3errors.GetAPIError(s3errors.ErrInvalidBucketName)
-		}
-		for i, r := range label {
-			if !isAlphaNum(r) && r != '-' {
-				return s3errors.GetAPIError(s3errors.ErrInvalidBucketName)
-			}
-			if (i == 0 || i == len(label)-1) && r == '-' {
-				return s3errors.GetAPIError(s3errors.ErrInvalidBucketName)
-			}
 		}
 	}
 

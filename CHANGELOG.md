@@ -9,6 +9,7 @@ This document outlines major changes between releases.
 ### Changed
 - Object payload is sent with vectored writes over plain HTTP (#1448)
 - GW now supports EC part objects with fields instead of attributes (#1149)
+- Bucket names with dots are refused on creation, existing buckets are not affected
 
 ### Fixed
 

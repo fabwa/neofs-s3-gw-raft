@@ -31,10 +31,11 @@ func TestCheckBucketName(t *testing.T) {
 	}{
 		{name: "bucket"},
 		{name: "2bucket"},
-		{name: "buc.ket"},
 		{name: "buc-ket"},
 		{name: "abc"},
 		{name: "63aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		{name: "buc.ket", err: true},
+		{name: "photos.team", err: true},
 		{name: "buc.-ket", err: true},
 		{name: "bucket.", err: true},
 		{name: ".bucket", err: true},
@@ -60,6 +61,40 @@ func TestCheckBucketName(t *testing.T) {
 			require.NoError(t, err, "bucket name: %s", tc.name)
 		}
 	}
+}
+
+func TestCreateBucketWithDot(t *testing.T) {
+	hc := prepareHandlerContext(t)
+	box, _ := createAccessBox(t)
+
+	w, r := prepareTestRequest(hc, "photos.team", "", nil)
+	r = r.WithContext(context.WithValue(r.Context(), api.BoxData, box))
+	hc.Handler().CreateBucketHandler(w, r)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	assertS3Error(t, w, s3errors.GetAPIError(s3errors.ErrInvalidBucketName))
+
+	_, err := hc.Layer().GetBucketInfo(hc.Context(), "photos.team")
+	require.Error(t, err, "rejected bucket must not be created")
+
+	createBucket(t, hc, "photos", box, nil)
+}
+
+// Buckets with dotted names created before they were refused stay usable.
+func TestExistingDottedBucket(t *testing.T) {
+	hc := prepareHandlerContext(t)
+	bktName, objName := "photos.team", "object"
+	createTestBucket(hc, bktName)
+	putObjectContent(hc, bktName, objName, "content")
+
+	w, r := prepareTestRequest(hc, bktName, "", nil)
+	hc.Handler().HeadBucketHandler(w, r)
+	assertStatus(t, w, http.StatusOK)
+
+	require.Equal(t, "content", getObjectContent(t, hc, bktName, objName))
+	require.Len(t, listObjectsV1(t, hc, bktName, "", "", "", -1).Contents, 1)
+
+	deleteObject(t, hc, bktName, objName, emptyVersion)
+	deleteBucket(t, hc, bktName, http.StatusNoContent)
 }
 
 func TestCustomJSONMarshal(t *testing.T) {
