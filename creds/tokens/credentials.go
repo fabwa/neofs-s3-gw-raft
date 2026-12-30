@@ -83,6 +83,12 @@ type AccessBoxContractReader interface {
 
 const (
 	attributeNamespace = "namespace"
+
+	// attributeToken is the kind of credential the Console puts into an access
+	// box object. Boxes without it, like the ones of Authmate, are accepted.
+	attributeToken = "token"
+	// tokenTypeCompute marks a Functions access key, which is not an S3 one.
+	tokenTypeCompute = "compute"
 )
 
 var (
@@ -256,18 +262,24 @@ func (c *cred) getAccessBox(ctx context.Context, addr oid.Address) (*accessbox.A
 		return nil, "", fmt.Errorf("read payload: %w", err)
 	}
 
+	var namespace string
+	for _, attribute := range head.Attributes() {
+		switch attribute.Key() {
+		case attributeNamespace:
+			namespace = attribute.Value()
+		case attributeToken:
+			// A compute box is not sealed to S3 gateways, this is a second
+			// line of defense, e.g. against a key shared with a daemon.
+			if attribute.Value() == tokenTypeCompute {
+				return nil, "", fmt.Errorf("%w: it is a Functions access key", ErrInvalidAccessBox)
+			}
+		}
+	}
+
 	// decode access box
 	var box accessbox.AccessBox
 	if err = box.Unmarshal(data); err != nil {
 		return nil, "", fmt.Errorf("unmarhal access box: %w: %w", ErrInvalidAccessBox, err)
-	}
-
-	var namespace string
-	for _, attribute := range head.Attributes() {
-		if attribute.Key() == attributeNamespace {
-			namespace = attribute.Value()
-			break
-		}
 	}
 
 	return &box, namespace, nil

@@ -11,6 +11,7 @@ This document outlines major changes between releases.
 - GW now supports EC part objects with fields instead of attributes (#1149)
 - Bucket names with dots are refused on creation, existing buckets are not affected
 - `s3-authmate issue-secret` refuses dots in `--container-friendly-name`
+- Functions access keys (`token=compute` boxes) are refused as S3 credentials
 
 ### Fixed
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 type neoFSStub struct {
 	NeoFS
 	payload []byte
+	attrs   []object.Attribute
 	err     error
 }
 
@@ -35,7 +37,9 @@ func (s *neoFSStub) ReadObject(context.Context, oid.Address) ([]byte, *object.Ob
 	if s.err != nil {
 		return nil, nil, s.err
 	}
-	return s.payload, new(object.Object), nil
+	head := new(object.Object)
+	head.SetAttributes(s.attrs...)
+	return s.payload, head, nil
 }
 
 type resolverStub struct {
@@ -180,6 +184,43 @@ func TestGetBoxErrors(t *testing.T) {
 			_, err := c.GetBox(context.Background(), accessbox.NewLegacyAccessKeyID(oidtest.Address()))
 			require.Error(t, err)
 			require.Equal(t, tc.invalid, errors.Is(err, ErrInvalidAccessBox), err)
+		})
+	}
+}
+
+func TestGetBoxTokenType(t *testing.T) {
+	gateKey, err := keys.NewPrivateKey()
+	require.NoError(t, err)
+	id, err := accessbox.ParseAccessKeyID(strings.ReplaceAll(oidtest.Address().String(), "/", "0"))
+	require.NoError(t, err)
+	// Readable by the gateway, only the attribute tells the kinds apart.
+	payload := newBox(t, gateKey)
+
+	for _, tc := range []struct {
+		tokenType string
+		refused   bool
+	}{
+		{tokenType: ""},
+		{tokenType: "s3"},
+		{tokenType: "compute", refused: true},
+	} {
+		t.Run(tc.tokenType, func(t *testing.T) {
+			stub := &neoFSStub{payload: payload}
+			if tc.tokenType != "" {
+				stub.attrs = []object.Attribute{object.NewAttribute("token", tc.tokenType)}
+			}
+			c := New(stub, gateKey, cache.DefaultAccessBoxConfig(zap.NewNop()), nil, nil)
+
+			// The second call checks that a refused box was not cached.
+			for range 2 {
+				_, err := c.GetBox(context.Background(), id)
+				if tc.refused {
+					require.ErrorIs(t, err, ErrInvalidAccessBox)
+					require.ErrorContains(t, err, "Functions access key")
+				} else {
+					require.NoError(t, err)
+				}
+			}
 		})
 	}
 }
