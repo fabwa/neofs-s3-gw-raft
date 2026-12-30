@@ -2,15 +2,19 @@ package main
 
 import (
 	"flag"
+	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nspcc-dev/neo-go/pkg/crypto/keys"
+	"github.com/nspcc-dev/neo-go/pkg/wallet"
 	"github.com/nspcc-dev/neofs-s3-gw/authmate"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v2"
 )
@@ -338,4 +342,126 @@ func TestObtainSecretParsesRawLegacyAddress(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, accessKeyID.IsContractBased())
 	require.NoError(t, validateObtainSecretLegacyOptions(accessKeyID, "wallet.json", "localhost:8080"))
+}
+
+// runIssueSecret runs the issue-secret command as the authmate binary does, so
+// that the checks wired into its Action are exercised.
+func runIssueSecret(args ...string) error {
+	// Slice destinations are package globals: do not let runs see each other.
+	gatesPublicKeysFlag = cli.StringSlice{}
+
+	app := &cli.App{
+		Flags:     appFlags(),
+		Commands:  appCommands(),
+		Writer:    io.Discard,
+		ErrWriter: io.Discard,
+		// Return cli.Exit errors instead of terminating the test process.
+		ExitErrHandler: func(*cli.Context, error) {},
+	}
+
+	return app.Run(append([]string{"authmate", "issue-secret"}, args...))
+}
+
+func TestIssueSecretActionRejectsFlags(t *testing.T) {
+	// The wallet does not exist: a command that skips flag validation fails on
+	// it with another error before reaching the network.
+	walletPath := filepath.Join(t.TempDir(), "missing.json")
+	gateKey := newContractGatewayPublicKeys(t, 1)[0].StringCompressed()
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "dotted friendly name",
+			args: []string{"--peer", "localhost:1", "--container-friendly-name", "photos.team"},
+			want: `--container-friendly-name "photos.team" must not contain dots: dotted names collide with ` +
+				"the <bucket>.<namespace>.container domains of namespaced buckets",
+		},
+		{
+			name: "no peer",
+			want: "--peer is required unless --contract-access-box is set",
+		},
+		{
+			name: "contract option without contract access box",
+			args: []string{"--peer", "localhost:1", "--namespace", "team"},
+			want: "--namespace can only be used with --contract-access-box",
+		},
+		{
+			name: "legacy option with contract access box",
+			args: []string{"--contract-access-box", "--rpc-endpoint", "http://127.0.0.1:1", "--peer", "localhost:1"},
+			want: "--peer cannot be used with --contract-access-box",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"--wallet", walletPath, "--gate-public-key", gateKey}, tc.args...)
+
+			require.EqualError(t, runIssueSecret(args...), tc.want)
+		})
+	}
+}
+
+func TestIssueSecretActionRejectsContractOptions(t *testing.T) {
+	const password = "password"
+
+	walletPath := filepath.Join(t.TempDir(), "wallet.json")
+	w, err := wallet.NewWallet(walletPath)
+	require.NoError(t, err)
+	require.NoError(t, w.CreateAccount("test", password))
+
+	viper.Set(envWalletPassphrase, password)
+	t.Cleanup(viper.Reset)
+
+	gateKeys := newContractGatewayPublicKeys(t, maxContractAccessBoxGatewayKeys+1)
+	gateFlags := func(publicKeys ...*keys.PublicKey) []string {
+		var args []string
+		for _, key := range publicKeys {
+			args = append(args, "--gate-public-key", key.StringCompressed())
+		}
+		return args
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "duplicate gateway keys",
+			args: gateFlags(gateKeys[0], gateKeys[0]),
+			want: "gateway public keys must be unique",
+		},
+		{
+			name: "too many gateway keys",
+			args: gateFlags(gateKeys...),
+			want: "too many gateway public keys: maximum is 100",
+		},
+		{
+			name: "lifetime too short",
+			args: append(gateFlags(gateKeys[0]), "--lifetime", "1m"),
+			want: "lifetime must be at least 1m30s, current value: 1m0s",
+		},
+		{
+			name: "lifetime too long",
+			args: append(gateFlags(gateKeys[0]), "--lifetime", "8761h"),
+			want: "lifetime exceeds 8760h0m0s, current value: 8761h0m0s",
+		},
+		{
+			name: "namespace is not UTF-8",
+			args: append(gateFlags(gateKeys[0]), "--namespace", "\xff"),
+			want: "namespace is not valid UTF-8",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{
+				"--wallet", walletPath,
+				"--contract-access-box",
+				// Nothing listens here: validation must fail before any request.
+				"--rpc-endpoint", "http://127.0.0.1:1",
+			}, tc.args...)
+
+			require.EqualError(t, runIssueSecret(args...), tc.want)
+		})
+	}
 }
