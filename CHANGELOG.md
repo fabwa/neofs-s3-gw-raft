@@ -10,6 +10,7 @@ This document outlines major changes between releases.
 - Object payload is sent with vectored writes over plain HTTP (#1448)
 - GW now supports EC part objects with fields instead of attributes (#1149)
 - Bucket names with dots are refused on creation, existing buckets are not affected
+- `s3-authmate issue-secret` refuses dots in `--container-friendly-name`
 
 ### Fixed
 

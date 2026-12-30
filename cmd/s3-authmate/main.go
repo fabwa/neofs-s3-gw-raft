@@ -478,6 +478,14 @@ func validateIssueSecretFlags(c *cli.Context) error {
 		}, "cannot be used with --contract-access-box")
 	}
 
+	// The friendly name becomes the container domain "<name>.container", so a
+	// name "photos.team" would take the domain of the bucket "photos" of the
+	// namespace "team".
+	if name := c.String("container-friendly-name"); strings.Contains(name, ".") {
+		return fmt.Errorf("--container-friendly-name %q must not contain dots: dotted names collide with "+
+			"the <bucket>.<namespace>.container domains of namespaced buckets", name)
+	}
+
 	if err := rejectIssueSecretFlags(c, []string{"rpc-endpoint", "namespace"}, "can only be used with --contract-access-box"); err != nil {
 		return err
 	}

@@ -43,6 +43,14 @@ func TestValidateIssueSecretFlags(t *testing.T) {
 			},
 		},
 		{
+			name: "legacy issuance rejects dotted friendly name",
+			flags: map[string]string{
+				"peer":                    "localhost:8080",
+				"container-friendly-name": "photos.team",
+			},
+			want: "must not contain dots: dotted names collide with the <bucket>.<namespace>.container",
+		},
+		{
 			name: "legacy issuance needs peer",
 			want: "--peer is required",
 		},

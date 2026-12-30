@@ -140,7 +140,9 @@ the secret. Format of `access_key_id`: `%cid0%oid`, where 0(zero) is a delimiter
 
 **Optional parameters:**
 * `--container-id` - you can put the tokens into an existing container, but this way is ***not recommended***.
-* `--container-friendly-name` -- name of a container with tokens, by default container will not have a friendly name
+* `--container-friendly-name` -- name of a container with tokens, by default container will not have a friendly name.
+  Dots are not allowed: the name becomes the container domain `<name>.container`, which would collide with the
+  `<bucket>.<namespace>.container` domain of a namespaced bucket
 * `--container-placement-policy` -  placement policy of auth container to put the secret into. Default value is
 `REP 2 IN X CBF 3 SELECT 2 FROM * AS X`
 * `--lifetime`-- lifetime of tokens.  For example 50h30m (note: max time unit is an hour so to set a day you should use
