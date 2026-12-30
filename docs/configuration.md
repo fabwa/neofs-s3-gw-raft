@@ -248,6 +248,9 @@ peers:
 peers_from_netmap: false
 placement_policy:
   default: REP 1
+cache:
+  accessbox:
+    lifetime: 0s # required for immediate revocation, the default is 10m
 ```
 
 Replace the example address with a NeoFS storage node endpoint. Choose a
@@ -261,11 +264,28 @@ gateway wallet's public key. The access key ID combines the container ID, the
 character `0` and the object ID. Use direct ECDSA users and subjects. Contract
 access boxes and NNS subjects require FS-chain integration.
 
-Each gateway caches decoded access boxes for 10 minutes by default. After
-you delete a credential object, a gateway that cached it can still accept the
-key until its entry expires. Set `cache.accessbox.lifetime: 0s` on every
-direct gateway to check the object on each request. This requires a live
-storage read for authentication.
+Immediate revocation requires `cache.accessbox.lifetime: 0s` on every direct
+gateway. The default is 10 minutes: after you delete a credential object, a
+gateway that cached it keeps accepting the key until the entry expires. With
+`0s` the gateway reads the object on each request, so authentication needs a
+live storage read.
+
+##### Bucket namespaces and trusted access to storage nodes
+
+The bucket `photos` of the namespace `team` is the container with the domain
+`photos.team.container`. The gateway and `s3-authmate` refuse to create names
+with dots, so their users cannot claim such a domain from another namespace.
+Storage nodes do not: a container named `photos.team` of the default namespace
+and the bucket `photos` of `team` are the same entry to them. The gateway
+resolves names by domain only and does not check which namespace the container
+owner belongs to. It has no etcd credentials and cannot query the Console's
+user directory.
+
+Anyone who can send gRPC requests to storage nodes and sign with their own key
+can therefore register `photos.team` while the name is free. Requests of
+namespace `team` for `photos` then reach that container. Treat raw gRPC access
+to storage nodes as trusted administrator access: allow it only for the
+gateways, the Console, other services and administrators you trust.
 
 Storage nodes enforce user and bucket quotas in physical bytes. Soft limits
 produce node warnings. Hard limits can reject uploads. Usage reports refresh
@@ -444,7 +464,7 @@ cache:
 | `names`         | [Cache config](#cache-subsection) | `lifetime: 0s`<br>`size: 10000`   | Cache of current version lookups by object name (object ID, tags and lock info) used by GET and HEAD. Zero `lifetime` disables it, which is the default: the cache doesn't see changes made through other gateway instances and speeds up only requests for very small objects. |
 | `buckets`       | [Cache config](#cache-subsection) | `lifetime: 60s`<br>`size: 1000`   | Cache which contains mapping of bucket name to bucket info.                            |
 | `system`        | [Cache config](#cache-subsection) | `lifetime: 5m`<br>`size: 10000`   | Cache for system objects in a bucket: bucket settings, notification configuration etc. |
-| `accessbox`     | [Cache config](#cache-subsection) | `lifetime: 10m`<br>`size: 100`    | Caches decoded access boxes in both modes. Set the lifetime to zero in direct mode to disable caching. Contract-backed entries are never retained past their expiry. A cached entry can keep a box affected by `Revoke`, `RevokeOwner`, or `Remove` usable until it expires. |
+| `accessbox`     | [Cache config](#cache-subsection) | `lifetime: 10m`<br>`size: 100`    | Caches decoded access boxes in both modes. Direct mode requires `lifetime: 0s` for immediate [revocation](#direct-mode). Contract-backed entries are never retained past their expiry. A cached entry can keep a box affected by `Revoke`, `RevokeOwner`, or `Remove` usable until it expires. |
 | `accesscontrol` | [Cache config](#cache-subsection) | `lifetime: 1m`<br>`size: 100000`  | Cache which stores owner to cache operation mapping.                                   |
 
 #### `cache` subsection
